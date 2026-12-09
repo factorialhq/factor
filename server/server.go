@@ -1,7 +1,8 @@
 /*
 Package server runs an app's HTTP server: serving until SIGTERM or SIGINT and then draining in-flight requests, a
-pprof listener on localhost, cron wrappers that recover panics and skip a pass still running, and Config, the
-framework settings (database, storage, mail, sign-in providers) an app embeds in its own.
+pprof listener on localhost, cron wrappers that recover panics, skip a pass still running and claim each scheduled time
+so one app instance runs it (ClaimTick), and Config, the framework settings (database, storage, mail, sign-in providers)
+an app embeds in its own.
 */
 package server
 

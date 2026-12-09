@@ -8,6 +8,8 @@ type ForUpdateClause struct {
 	left Expr
 	// the aliases to lock, every table in the from clause when empty
 	of []string
+	// leave out rows another transaction has locked instead of waiting for them
+	skipLocked bool
 }
 
 func (s ForUpdateClause) SQL(r *RenderCtx) {
@@ -16,6 +18,16 @@ func (s ForUpdateClause) SQL(r *RenderCtx) {
 	if len(s.of) > 0 {
 		r.B.WriteString("of " + strings.Join(s.of, ", ") + " ")
 	}
+	if s.skipLocked {
+		r.B.WriteString("skip locked ")
+	}
+}
+
+// SkipLocked leaves out rows another transaction has locked instead of waiting for them: a queue's claim takes the
+// next free row
+func (s ForUpdateClause) SkipLocked() ForUpdateClause {
+	s.skipLocked = true
+	return s
 }
 
 func (s WhereClause) ForUpdate() ForUpdateClause {
@@ -35,6 +47,10 @@ func (s ForUpdateClause) ForShareOf(aliases ...string) ForShareClause {
 
 func (s LimitClause) ForUpdate() ForUpdateClause {
 	return ForUpdateClause{left: s}
+}
+
+func (s LimitClause) ForUpdateOf(aliases ...string) ForUpdateClause {
+	return ForUpdateClause{left: s, of: aliases}
 }
 
 func (s OrderByClause) ForUpdate() ForUpdateClause {
