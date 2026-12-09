@@ -15,6 +15,7 @@ use (
 	./pgtx
 	./psql
 	./query
+	./request
 	./routegen
 	./secrets
 	./server
