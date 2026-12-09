@@ -1,0 +1,25 @@
+go 1.27.0
+
+use (
+	./assets
+	./dbgen
+	./ds
+	./errs
+	./flags
+	./fracindex
+	./live
+	./mail
+	./migrate
+	./pagination
+	./pgtestdb
+	./pgtx
+	./psql
+	./query
+	./routegen
+	./secrets
+	./server
+	./signalgen
+	./sse
+	./storage
+	./ui
+)

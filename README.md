@@ -1,2 +1,45 @@
 # factor
-Go libraries for server-rendered apps on Postgres and Datastar
+
+Go libraries for server-rendered apps on Postgres and [Datastar](https://data-star.dev): a typed query builder,
+migrations, live pages over SSE, UI components and code generators. They run [Factorial](https://factorialhq.com), a
+manufacturing execution system, in production.
+
+Each directory is its own Go module, so you only pull in what you import:
+
+```sh
+go get github.com/factorialhq/factor/psql
+```
+
+| Package | What |
+|---|---|
+| `assets` | Embedded static files under a content-digest version: immutable caching, no build step |
+| `dbgen` | Generates typed `psql` helpers from the database's catalog: columns, row structs and scanners, insert and bulk update functions. Column comments mark view columns `@not_nullable` or `@primary_key` |
+| `errs` | Asserts that panic out of a request, `ValidationError` (400, message shown) and `PermissionError` (403), and a `Recoverer` middleware that logs the panic and maps it to a status and message for the app's error writer |
+| `flags` | Feature flags from the database: the app defines each in code with its default, a `feature_flags` row only overrides it. Reads come from a polled in-memory snapshot, so a change made in SQL reaches every instance within one poll. No UI or permissions: the app decides who changes them (Factorial: a staff page) |
+| `fracindex` | User-ordered rows with fractional keys: generates per-table Postgres functions, moves rows before or after an anchor without renumbering, and a maintenance pass that repairs crowded regions |
+| `ds` | Typed Datastar expressions and signals built from Go (`ds.Expr[T]`, `ds.Signal[T]`), escaped so user text can't become an action |
+| `live` | Live pages over SSE: a polling loop per kind of page that renders a topic again only when its data or viewers changed, a fast lane pushing small patches after a commit, parts read only when their generation moved, presence, and session re-checks. See its README |
+| `mail` | Sends email behind one interface: Resend over HTTP when there's a key, otherwise to the log (each send fails, so nothing shows as sent that never left, and messages holding credentials aren't written out). A fake for tests. Errors say whether a send is worth retrying |
+| `migrate` | Numbered SQL migrations, each once and in its own transaction, under an advisory lock; refuses a file renumbered under what already ran. `migrate/migrationgen` writes the next one from a declarative schema with pg-schema-diff |
+| `pagination` | Cursor and page request/result contracts |
+| `pgtestdb` | A Postgres database per test, cloned from a migrated template; pid-named so parallel runs don't collide |
+| `pgtx` | Runs a function in a pgxpool transaction: commits or rolls back (errors and panics too), then runs what it queued with `AfterCommit` once the connection is back in the pool. Hooks measure each transaction |
+| `psql` | Typed Postgres query builder. Queries run in a `psql.Session` (a context and a pgx connection or transaction); constraint violations come back as sentences a user can read |
+| `query` | Filter queries (root node, filters through relationships, search, sort, cursor page) validated against a schema of query nodes and built into one `psql` statement. The app's enums name nodes and operators; custom fields resolve through a hook in one round trip. See its README |
+| `routegen` | Generates from a list of routes: path constants and builders, typed Datastar payload helpers against `ds`, typed action strings (`@post(...)` with request options) against `ui`, and optionally a router's register function and an OpenAPI 3.1 spec reflected from request and response types. The app maps its own permissions, middlewares and handlers onto each route |
+| `secrets` | Seals secrets the app must read back, such as API keys for other services: AES-256-GCM under a 32 byte key, each value bound to what it belongs to so it won't open on another row |
+| `server` | Runs an app's HTTP server: serves until SIGTERM or SIGINT, then drains in-flight requests for a grace before closing the rest. A pprof listener refused off localhost, cron wrappers that recover a panicking pass and skip one still running, and `Config`, the framework settings (database, file storage, mail, OIDC and SAML providers) an app embeds in its own |
+| `signalgen` | Generates typed Datastar signal helpers from Go structs (json and persist tags) against `ds`: a constructor that namespaces every signal, accessors for nested structs, and an `InitExpr` from a value of the struct. `ui` generates its own with it |
+| `storage` | Objects under string keys behind one `Store` (put, get, delete): S3 or any S3-compatible service, large or unseekable bodies in multipart |
+| `sse` | Zero-copy SSE writer and Datastar `patch-elements` framing |
+| `ui` | Server-rendered components for gomponents and Datastar: modals, toasts, confirm buttons, form modals, fixed-list pickers, click-to-edit text, dropdown menus, tabs, tables, badges, inputs, tooltips, avatars, presence. Tailwind v4; see its README |
+
+## Developing
+
+`go.work` ties the modules together. Tests that need Postgres read `DATABASE_URL` and skip without it:
+
+```sh
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable go test ./...
+```
+
+MIT licensed. See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
