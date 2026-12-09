@@ -11,6 +11,7 @@ use (
 	./mail
 	./migrate
 	./pagination
+	./perf
 	./pgtestdb
 	./pgtx
 	./psql

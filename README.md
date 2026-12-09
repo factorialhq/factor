@@ -22,6 +22,7 @@ go get github.com/factorialhq/factor/psql
 | `mail` | Sends email behind one interface: Resend over HTTP when there's a key, otherwise to the log (each send fails, so nothing shows as sent that never left, and messages holding credentials aren't written out). A fake for tests. Errors say whether a send is worth retrying |
 | `migrate` | Numbered SQL migrations, each once and in its own transaction, under an advisory lock; refuses a file renumbered under what already ran. `migrate/migrationgen` writes the next one from a declarative schema with pg-schema-diff |
 | `pagination` | Cursor and page request/result contracts |
+| `perf` | Per-request database metrics: a pgx tracer that counts each request's round trips and database time, chi middleware with a `Server-Timing` readout, slow queries and requests logged and handed in batches to the app's `Sink` once a unit of work's transactions end, and an `Observer` that sees every query (local dev). Carries the app's actor as an opaque value |
 | `pgtestdb` | A Postgres database per test, cloned from a migrated template; pid-named so parallel runs don't collide |
 | `pgtx` | Runs a function in a pgxpool transaction: commits or rolls back (errors and panics too), then runs what it queued with `AfterCommit` once the connection is back in the pool. Hooks measure each transaction |
 | `psql` | Typed Postgres query builder. Queries run in a `psql.Session` (a context and a pgx connection or transaction); constraint violations come back as sentences a user can read |
