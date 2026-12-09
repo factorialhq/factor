@@ -15,9 +15,9 @@ import (
 /*
 OpenAPI is the OpenAPI 3.1 spec of the routes with a Doc. Request and response bodies are reflected from their Go types
 with invopop/jsonschema: a uuid.UUID is a string with the uuid format, a json.RawMessage any value, and aarondl/opt
-values the value they hold, null when a pointer or opt value can be (a request's omit values can be left out but refuse
-a null). Their definitions go under components/schemas, by type name: one name reflected two different ways fails, so a
-type used in a request and a response with different nullability needs a name for each.
+values the value they hold. Pointers and null and omitnull values can be null; omit and omitnull values, tagged omitzero
+(see requireOmitzero), can be left out. Their definitions go under components/schemas, by type name: two types of one
+name reflected two different ways fail.
 */
 type OpenAPI struct {
 	// Spec is the spec's top level besides openapi, paths and tags: info, security, components' securitySchemes. The
@@ -101,7 +101,7 @@ func (o *OpenAPI) operation(r Route, tag string) map[string]any {
 		}
 		ok = map[string]any{"description": "OK", "content": content}
 	} else if r.Doc.Response != nil {
-		ok = JSONResponse("OK", o.Schema(r.Doc.Response, false))
+		ok = JSONResponse("OK", o.Schema(r.Doc.Response))
 	} else {
 		ok = JSONResponse("OK", r.Doc.ResponseSchema)
 	}
@@ -121,7 +121,7 @@ func (o *OpenAPI) operation(r Route, tag string) map[string]any {
 	if r.Request != nil {
 		operation["requestBody"] = map[string]any{
 			"required": true,
-			"content":  map[string]any{"application/json": map[string]any{"schema": o.Schema(r.Request, true)}},
+			"content":  map[string]any{"application/json": map[string]any{"schema": o.Schema(r.Request)}},
 		}
 	}
 	if r.Doc.Edit != nil {
@@ -138,16 +138,16 @@ func JSONResponse(description string, schema map[string]any) map[string]any {
 	}
 }
 
-// Schema is t's schema with its definitions under $defs, as a request body when request is true, as a response's
-// otherwise: they differ in what can be null or left out
-func (o *OpenAPI) Schema(t reflect.Type, request bool) map[string]any {
+// Schema is t's schema with its definitions under $defs. t's omit and omitnull fields must be tagged omitzero.
+func (o *OpenAPI) Schema(t reflect.Type) map[string]any {
+	requireOmitzero(t)
 	m := o.reflect(t)
 	defs, _ := m["$defs"].(map[string]any)
 	if defs == nil {
 		defs = map[string]any{}
 	}
 	delete(m, "$defs")
-	fixer := nullFixer{o: o, defs: defs, seen: map[string]bool{}, request: request}
+	fixer := nullFixer{o: o, defs: defs, seen: map[string]bool{}}
 	m = fixer.fix(m, t).(map[string]any)
 	defs = reachableDefs(m, defs)
 	for name := range defs {
@@ -215,10 +215,9 @@ from. aarondl/opt values reflect as empty objects (their fields are unexported) 
 nothing says a pointer or null value can be null. Definitions reached through $ref are fixed in place, once each.
 */
 type nullFixer struct {
-	o       *OpenAPI
-	defs    map[string]any
-	seen    map[string]bool
-	request bool
+	o    *OpenAPI
+	defs map[string]any
+	seen map[string]bool
 }
 
 func (x nullFixer) fix(node any, t reflect.Type) any {
@@ -314,9 +313,9 @@ func (x nullFixer) fixFields(schema map[string]any, props map[string]any, t refl
 }
 
 /*
-nullability says whether a field of type t can be null, and whether it can be left out. Pointers and null values
-are always written, as null when they have none. Every opt value is written as null when unset, but a request's omit
-values can only be left out: they refuse a null.
+nullability says whether a field of type t can be null, and whether it can be left out. Pointers and null values are
+always written, as null when they have none. omit and omitnull values are tagged omitzero, so left out when unset; an
+omit value refuses a null.
 */
 func (x nullFixer) nullability(t reflect.Type) (nullable bool, optional bool) {
 	if t.Kind() == reflect.Pointer {
@@ -329,9 +328,9 @@ func (x nullFixer) nullability(t reflect.Type) (nullable bool, optional bool) {
 	case "github.com/aarondl/opt/null":
 		return true, false
 	case "github.com/aarondl/opt/omit":
-		return !x.request, x.request
+		return false, true
 	default: // omitnull
-		return true, x.request
+		return true, true
 	}
 }
 
@@ -409,9 +408,9 @@ func hoistDefs(spec map[string]any) {
 				for name, def := range defs {
 					walk(def) // any $defs and $refs inside the definition itself
 					component := componentName(name)
-					// routes reflect their types separately, so one name can arrive with different schemas (a type used
-					// in both a request and a response gets different nullability). Keeping either would depend on map
-					// order, and the spec would change between runs.
+					// routes reflect their types separately, so one name can arrive with different schemas (two types
+					// of one name from different packages). Keeping either would depend on map order, and the spec
+					// would change between runs.
 					if existing, ok := components[component]; ok && !reflect.DeepEqual(existing, def) {
 						panic(fmt.Sprintf("api docs: schema %s is reflected two different ways; give one of the types its own name", component))
 					}

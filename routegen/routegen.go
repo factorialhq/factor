@@ -9,6 +9,7 @@ Package routegen generates a server's typed routes from a list of them, for Data
     @patch('/tasks/abc/assign', {payload: ..., headers: ui.actionHeaders(el, {})})
   - registers, optional: one function mounting each route's handler on the router
   - an OpenAPI 3.1 spec, optional, of the routes that carry a Doc
+  - a typed Go client, optional, of the same routes
 
 The caller describes each route once (its path, method, request type, handler expression and docs) and writes the files
 Generate returns wherever its packages live:
@@ -115,6 +116,8 @@ type Config struct {
 	Registers *Registers
 	// OpenAPI, when set, generates the spec of the routes with a Doc
 	OpenAPI *OpenAPI
+	// GoAPIClient, when set, generates a Go client of the routes with a Doc
+	GoAPIClient *GoAPIClient
 	// QueryType is what a QueryState route sends as its query
 	QueryType reflect.Type
 	// Regenerate is the command the generated files' header tells a reader to run instead of editing, e.g. "go
@@ -136,10 +139,11 @@ type Registers struct {
 	Imports []Package
 }
 
-// Files are the generated sources, and the OpenAPI spec as JSON. Registers and OpenAPI are nil when not configured.
+// Files are the generated sources, and the OpenAPI spec as JSON. Registers, OpenAPI and GoAPIClient are nil when not
+// configured.
 type Files struct {
-	Routes, Payloads, Actions, Registers []byte
-	OpenAPI                              []byte
+	Routes, Payloads, Actions, Registers, GoAPIClient []byte
+	OpenAPI                                           []byte
 }
 
 // Generate returns the generated files for routes
@@ -178,8 +182,20 @@ func Generate(cfg Config, routes []Route) (files Files, err error) {
 	if cfg.Registers != nil {
 		files.Registers = genRegisters(cfg, *cfg.Registers, routes)
 	}
+	if cfg.OpenAPI != nil || cfg.GoAPIClient != nil {
+		var documented []reflect.Type
+		for _, r := range routes {
+			if r.Doc != nil {
+				documented = append(documented, r.Request, r.Doc.Response)
+			}
+		}
+		requireOmitzero(documented...)
+	}
 	if cfg.OpenAPI != nil {
 		files.OpenAPI = cfg.OpenAPI.generate(routes)
+	}
+	if cfg.GoAPIClient != nil {
+		files.GoAPIClient = genGoAPIClient(cfg, *cfg.GoAPIClient, routes)
 	}
 	return files, nil
 }
@@ -255,6 +271,7 @@ var (
 type file struct {
 	imports map[string]string // import path → name
 	names   map[string]string // name → import path
+	doc     string            // the package's doc comment, without its slashes
 }
 
 func newFile() *file {
@@ -308,7 +325,11 @@ func (f *file) source(cfg Config, pkg Package, body string) []byte {
 	if cfg.Regenerate != "" {
 		fmt.Fprintf(&b, "// Regenerate with %s.\n", cfg.Regenerate)
 	}
-	fmt.Fprintf(&b, "\npackage %s\n\n", pkg.name())
+	b.WriteString("\n")
+	for line := range strings.Lines(f.doc) {
+		b.WriteString(strings.TrimRight("// "+line, " \n") + "\n")
+	}
+	fmt.Fprintf(&b, "package %s\n\n", pkg.name())
 	b.WriteString(f.importBlock())
 	b.WriteString(body)
 	out, err := format.Source(b.Bytes())

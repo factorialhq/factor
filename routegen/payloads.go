@@ -141,3 +141,47 @@ func exportedFields(t reflect.Type) []reflect.StructField {
 func isOmit(t reflect.Type) bool {
 	return t.PkgPath() == "github.com/aarondl/opt/omit" || t.PkgPath() == "github.com/aarondl/opt/omitnull"
 }
+
+/*
+requireOmitzero panics naming every omit and omitnull field of types, at any depth, without the omitzero json tag.
+Without it json.Marshal writes an unset one as null, which an omit value refuses to read back and an omitnull one reads
+as a null: the spec and the Go client assume unset is left out.
+*/
+func requireOmitzero(types ...reflect.Type) {
+	seen := map[reflect.Type]bool{}
+	var missing []string
+	var walk func(t reflect.Type)
+	walk = func(t reflect.Type) {
+		for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice || t.Kind() == reflect.Array || t.Kind() == reflect.Map {
+			t = t.Elem()
+		}
+		if t.Kind() != reflect.Struct || seen[t] {
+			return
+		}
+		seen[t] = true
+		if inner, ok := optInner(t); ok {
+			walk(inner)
+			return
+		}
+		for i := range t.NumField() {
+			f := t.Field(i)
+			tag := f.Tag.Get("json")
+			if tag == "-" || (!f.IsExported() && !f.Anonymous) {
+				continue
+			}
+			if _, opts, _ := strings.Cut(tag, ","); isOmit(f.Type) && !slices.Contains(strings.Split(opts, ","), "omitzero") {
+				missing = append(missing, t.String()+"."+f.Name)
+			}
+			walk(f.Type)
+		}
+	}
+	for _, t := range types {
+		if t != nil {
+			walk(t)
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		panic("these omit and omitnull fields need the omitzero json tag:\n" + strings.Join(missing, "\n"))
+	}
+}

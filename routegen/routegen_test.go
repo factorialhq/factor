@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"reflect"
 	"regexp"
 	"strings"
@@ -54,7 +55,7 @@ func generate(t *testing.T, cfg Config, routes []Route) Files {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, src := range map[string][]byte{"routes": files.Routes, "payloads": files.Payloads, "actions": files.Actions, "registers": files.Registers} {
+	for name, src := range map[string][]byte{"routes": files.Routes, "payloads": files.Payloads, "actions": files.Actions, "registers": files.Registers, "goapiclient": files.GoAPIClient} {
 		if src == nil {
 			continue
 		}
@@ -80,6 +81,9 @@ func generate(t *testing.T, cfg Config, routes []Route) Files {
 func declNames(decl ast.Decl) []string {
 	switch d := decl.(type) {
 	case *ast.FuncDecl:
+		if d.Recv != nil { // a method, named on its type
+			return []string{types.ExprString(d.Recv.List[0].Type) + "." + d.Name.Name}
+		}
 		return []string{d.Name.Name}
 	case *ast.GenDecl:
 		var names []string
@@ -220,8 +224,8 @@ func TestGenerateRegisters(t *testing.T) {
 
 	cfg := config()
 	cfg.Registers = nil
-	if files := generate(t, cfg, fixtureRoutes()); files.Registers != nil || files.OpenAPI != nil {
-		t.Error("registers or OpenAPI made without their config")
+	if files := generate(t, cfg, fixtureRoutes()); files.Registers != nil || files.OpenAPI != nil || files.GoAPIClient != nil {
+		t.Error("registers, OpenAPI or client made without their config")
 	}
 }
 

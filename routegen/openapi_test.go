@@ -9,6 +9,8 @@ import (
 
 	"github.com/factorialhq/factor/routegen/internal/fixture/model"
 
+	"github.com/aarondl/opt/omit"
+	"github.com/aarondl/opt/omitnull"
 	"github.com/invopop/jsonschema"
 )
 
@@ -50,9 +52,9 @@ func TestEnumerSchema(t *testing.T) {
 	}
 }
 
-func nullsDef(t *testing.T, request bool) (def map[string]any, props map[string]any) {
+func nullsDef(t *testing.T) (def map[string]any, props map[string]any) {
 	t.Helper()
-	m := openAPI().Schema(reflect.TypeFor[model.Nulls](), request)
+	m := openAPI().Schema(reflect.TypeFor[model.Nulls]())
 	defs, _ := m["$defs"].(map[string]any)
 	for name := range defs {
 		if strings.HasPrefix(name, "Val[") {
@@ -81,44 +83,49 @@ func required(def map[string]any, name string) bool {
 	return slices.Contains(r, any(name))
 }
 
-// pointers and opt values can be null, and opt values are described by the value they hold
-func TestSchemaNullsInResponses(t *testing.T) {
+// pointers, null and omitnull values can be null; omit and omitnull values, tagged omitzero, can be left out; opt values
+// are described by the value they hold
+func TestSchemaNulls(t *testing.T) {
 	t.Parallel()
-	def, props := nullsDef(t, false)
-	if nonNull(props["plain"]) != nil {
-		t.Error("plain can be null")
-	}
+	def, props := nullsDef(t)
 	for name, want := range map[string][2]string{
 		"pointer":   {"format", "uuid"},
 		"child":     {"$ref", "#/$defs/Child"},
 		"null":      {"format", "uuid"},
-		"omit":      {"type", "string"}, // a response writes an unset omit value as null
 		"omit_null": {"type", "integer"},
-		"children":  {"type", "array"},
 	} {
 		if got := nonNull(props[name]); got == nil || got[want[0]] != want[1] {
 			t.Errorf("%s: got %v, want %s %s or null", name, props[name], want[0], want[1])
 		}
 	}
-	for _, name := range []string{"plain", "pointer", "child", "null", "omit", "omit_null", "children"} {
-		if !required(def, name) {
-			t.Errorf("%s isn't required", name)
+	for name, want := range map[string][2]string{"plain": {"format", "uuid"}, "omit": {"type", "string"}, "children": {"type", "array"}} {
+		if nonNull(props[name]) != nil || get(t, props, name, want[0]) != want[1] {
+			t.Errorf("%s: got %v, want %s %s and not null", name, props[name], want[0], want[1])
+		}
+	}
+	for name, want := range map[string]bool{"plain": true, "pointer": true, "child": true, "null": true, "omit": false, "omit_null": false, "children": false} {
+		if required(def, name) != want {
+			t.Errorf("%s: required is %v, want %v", name, !want, want)
 		}
 	}
 }
 
-// a request's omit values can be left out but refuse a null, omitnull ones take either
-func TestSchemaNullsInRequests(t *testing.T) {
+// an omit or omitnull field of a documented type without omitzero fails generation, naming it
+func TestRequireOmitzero(t *testing.T) {
 	t.Parallel()
-	def, props := nullsDef(t, true)
-	if get(t, props, "omit", "type") != "string" || required(def, "omit") {
-		t.Errorf("omit: %v", props["omit"])
+	type inner struct {
+		Late omit.Val[int] `json:"late"`
 	}
-	if got := nonNull(props["omit_null"]); got == nil || got["type"] != "integer" || required(def, "omit_null") {
-		t.Errorf("omit_null: %v", props["omit_null"])
+	type outer struct {
+		Fine  omit.Val[string]      `json:"fine,omitzero"`
+		Inner omit.Val[[]inner]     `json:"inner,omitzero"`
+		Bare  omitnull.Val[float64] `json:"bare,omitempty"`
 	}
-	if got := nonNull(props["null"]); got == nil || got["format"] != "uuid" || !required(def, "null") {
-		t.Errorf("null: %v", props["null"])
+	cfg := config()
+	cfg.OpenAPI = openAPI()
+	_, err := Generate(cfg, []Route{{Path: "/a", Method: GET, Doc: &Doc{Response: reflect.TypeFor[outer]()}}})
+	if err == nil || !strings.Contains(err.Error(), "routegen.inner.Late\nroutegen.outer.Bare\n") {
+		t.Errorf("got %v", err)
 	}
 }
 
@@ -126,20 +133,20 @@ func TestSchemaNullsInRequests(t *testing.T) {
 // picking one by map order
 func TestHoistDefsRejectsConflictingSchemas(t *testing.T) {
 	t.Parallel()
-	spec := func(firstRequest, secondRequest bool) map[string]any {
+	spec := func(second map[string]any) map[string]any {
 		return map[string]any{"paths": map[string]any{
-			"/a": openAPI().Schema(reflect.TypeFor[model.Nulls](), firstRequest),
-			"/b": openAPI().Schema(reflect.TypeFor[model.Nulls](), secondRequest),
+			"/a": openAPI().Schema(reflect.TypeFor[model.Nulls]()),
+			"/b": second,
 		}}
 	}
-	same := spec(false, false)
+	same := spec(openAPI().Schema(reflect.TypeFor[model.Nulls]()))
 	hoistDefs(same)
 	if get(t, same, "components", "schemas", "Nulls") == nil {
 		t.Error("Nulls wasn't hoisted")
 	}
 	panicked := func() (did bool) {
 		defer func() { did = recover() != nil }()
-		hoistDefs(spec(true, false))
+		hoistDefs(spec(map[string]any{"$defs": map[string]any{"Nulls": map[string]any{"type": "object"}}}))
 		return false
 	}()
 	if !panicked {

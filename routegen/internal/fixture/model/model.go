@@ -73,7 +73,7 @@ type Nulls struct {
 	Pointer  *uuid.UUID          `json:"pointer"`
 	Child    *Child              `json:"child"`
 	Null     null.Val[uuid.UUID] `json:"null"`
-	Omit     omit.Val[string]    `json:"omit"`
-	OmitNull omitnull.Val[int]   `json:"omit_null"`
-	Children omit.Val[[]Child]   `json:"children"`
+	Omit     omit.Val[string]    `json:"omit,omitzero"`
+	OmitNull omitnull.Val[int]   `json:"omit_null,omitzero"`
+	Children omit.Val[[]Child]   `json:"children,omitzero"`
 }
