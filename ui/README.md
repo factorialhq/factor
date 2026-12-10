@@ -30,7 +30,7 @@ Override a token in your own `@theme` block after the import.
 ```go
 Head(
 	Link(Rel("stylesheet"), Href("/app.css")), // your Tailwind build
-	ui.HeadAssets(ui.HeadAssetsProps{}),
+	ui.HeadAssets(ui.HeadAssetsProps{HeaderPrefix: web.DefaultHeaderPrefix}),
 	Script(Type("module"), Src("/datastar.js")),
 )
 ```
@@ -48,10 +48,11 @@ mux.Handle("/uiassets/", ui.Assets.Handler())
 ## What the JavaScript expects from the server
 
 - `ui.actionHeaders(el, headers)` adds headers to a write from inside a dialog or form, so the server can close the
-  dialog once the write commits (`x-factorial-create-form`), keep a form's input after a failure
-  (`x-factorial-keep-input`), redirect on success (`x-factorial-success-redirect`), or re-render one region
-  (`x-factorial-refresh-scope-*`). A server that ignores them still works; dialogs just close as the write fires.
-  `ui.SendsActionHeaders` says whether an action sends them.
+  dialog once the write commits (`<prefix>create-form`), keep a form's input after a failure
+  (`<prefix>keep-input`), redirect on success (`<prefix>success-redirect`), or re-render one region
+  (`<prefix>refresh-scope-*`). The prefix is `HeadAssetsProps.HeaderPrefix`, the server's own (`web.Headers` in
+  `github.com/factorialhq/factor/web` names them all; `HeadAssets` panics without it). A dialog whose write sends them, like
+  `FormModal`, stays open until the server closes it, so the server must read them. `ui.SendsActionHeaders` says whether an action sends them.
 - `presence.js` posts focus changes to `/presence`, or to `HeadAssetsProps.PresenceURL`, as
   `{tab, key, target, seq}`. The server sends each person's presence back over the page's live connection as a
   `ui.PresenceMark` appended to `#presence-inbox`.

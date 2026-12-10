@@ -19,6 +19,10 @@ var Assets = assets.New(files, "uiassets")
 type HeadAssetsProps struct {
 	// where presence.js posts focus changes, default /presence
 	PresenceURL string
+	// what the names of the headers ui.actionHeaders sends start with: the server's own prefix, e.g.
+	// web.DefaultHeaderPrefix (pkg/web). Required, HeadAssets panics without it: bare names reach no server, so a
+	// FormModal would never close.
+	HeaderPrefix string
 }
 
 /*
@@ -27,9 +31,12 @@ before Datastar's own script, which runs what the components render, and before 
 theme's variables.
 */
 func HeadAssets(props HeadAssetsProps) Node {
+	if props.HeaderPrefix == "" {
+		panic("HeadAssetsProps must have a HeaderPrefix")
+	}
 	return Group{
 		Theme(),
-		Script(Src(Assets.URL("/uiassets/ui.js"))),
+		Script(Src(Assets.URL("/uiassets/ui.js")), Data("header-prefix", props.HeaderPrefix)),
 		Script(Src(Assets.URL("/uiassets/presence.js")), If(props.PresenceURL != "", Data("presence-url", props.PresenceURL))),
 	}
 }

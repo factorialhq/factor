@@ -3,22 +3,26 @@
   (ui.actionHeaders(el, {}), ui.formToJson(el), ...), so load it before the page's Datastar runs.
 */
 window.ui = {
+  // what actionHeaders' header names start with, the server's own: the script tag's data-header-prefix (HeadAssetsProps)
+  headerPrefix: document.currentScript?.dataset.headerPrefix ?? "",
+
   actionHeaders(element, baseHeaders = {}) {
+    const h = (name) => window.ui.headerPrefix + name;
     // data-create-form on a form, or data-success-close on an element with an id: the server closes the enclosing
     // dialog once the write commits. A failed write leaves it open with what was typed, under its error toast.
     const createForm = element?.closest?.("form[data-create-form], [data-success-close][id]");
-    if (createForm) baseHeaders = { ...baseHeaders, "x-factorial-create-form": createForm.id };
+    if (createForm) baseHeaders = { ...baseHeaders, [h("create-form")]: createForm.id };
     // only a form has typed input to keep, so a failed write skips the page refresh for it alone: a confirm or bulk
     // action refused for stale state refreshes, so it shows the state that refused it.
-    if (createForm?.matches("form[data-create-form]")) baseHeaders = { ...baseHeaders, "x-factorial-keep-input": "true" };
+    if (createForm?.matches("form[data-create-form]")) baseHeaders = { ...baseHeaders, [h("keep-input")]: "true" };
     // Only the form submission signals success. Pickers inside it issue their own requests.
     if (element?.matches?.("form[data-notify-write-success][id]")) {
-      baseHeaders = { ...baseHeaders, "x-factorial-notify-form": element.id, "x-factorial-keep-input": "true" };
+      baseHeaders = { ...baseHeaders, [h("notify-form")]: element.id, [h("keep-input")]: "true" };
     }
     // data-success-redirect: go there once the write commits. A failed write stays put so its error toast shows.
     const redirect = element?.closest?.("[data-success-redirect]")?.dataset.successRedirect;
     if (redirect) {
-      baseHeaders = { ...baseHeaders, "x-factorial-success-redirect": redirect };
+      baseHeaders = { ...baseHeaders, [h("success-redirect")]: redirect };
     }
     const scope = element?.closest?.("[data-refresh-scope]");
     if (scope == null) return baseHeaders;
@@ -33,11 +37,11 @@ window.ui = {
 
     const headers = {
       ...baseHeaders,
-      "x-factorial-refresh-scope-id": targetID,
-      "x-factorial-refresh-scope-url": refreshURL.pathname + refreshURL.search,
+      [h("refresh-scope-id")]: targetID,
+      [h("refresh-scope-url")]: refreshURL.pathname + refreshURL.search,
     };
     if (scope.dataset.refreshScopeOnly === "true") {
-      headers["x-factorial-refresh-scope-only"] = "true";
+      headers[h("refresh-scope-only")] = "true";
     }
     return headers;
   },

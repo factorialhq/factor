@@ -30,7 +30,7 @@ func FormModal(props FormModalProps) Node {
 	test_ids := props.TestIDs
 	form_id := props.ModalId + "Form"
 
-	// The server closes the dialog once the write commits (x-factorial-create-form, see writeSuccessResponse), and
+	// The server closes the dialog once the write commits (the create-form header ui.actionHeaders sends, see web.Headers), and
 	// closing it clears the form. A failed write leaves both, so its error toast shows over what was typed. Pending
 	// while the post is in flight, so the submit can't send twice.
 	pending := "_formModal" + ds.SafeNamespace(props.ModalId) + "Pending"

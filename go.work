@@ -25,4 +25,5 @@ use (
 	./sse
 	./storage
 	./ui
+	./web
 )

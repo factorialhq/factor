@@ -157,8 +157,8 @@ func TestFstr(t *testing.T) {
 
 func TestAssets(t *testing.T) {
 	t.Parallel()
-	html := render(t, HeadAssets(HeadAssetsProps{PresenceURL: "/live/presence"}))
-	contains(t, html, Assets.URL("/uiassets/theme.css"), Assets.URL("/uiassets/ui.js"), Assets.URL("/uiassets/presence.js"), `data-presence-url="/live/presence"`)
+	html := render(t, HeadAssets(HeadAssetsProps{PresenceURL: "/live/presence", HeaderPrefix: "x-app-"}))
+	contains(t, html, Assets.URL("/uiassets/theme.css"), Assets.URL("/uiassets/ui.js"), Assets.URL("/uiassets/presence.js"), `data-presence-url="/live/presence"`, `data-header-prefix="x-app-"`)
 
 	for _, path := range []string{"/uiassets/ui.js", "/uiassets/presence.js", "/uiassets/theme.css"} {
 		res := httptest.NewRecorder()
