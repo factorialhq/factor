@@ -78,6 +78,11 @@ type Config struct {
 		empty for a table whose triggers take no such lock.
 	*/
 	AdvisoryLock string
+	/*
+		LockFunction, if set, is a SQL function the generated functions call with AdvisoryLock's name, lock_function('name'),
+		instead of taking the lock themselves: for a schema whose triggers take their locks through one function too.
+	*/
+	LockFunction string
 }
 
 // advisoryLockStatement goes before each generated function's row locks
@@ -85,10 +90,14 @@ func (config Config) advisoryLockStatement() string {
 	if config.AdvisoryLock == "" {
 		return ""
 	}
+	lock := fmt.Sprintf("pg_advisory_xact_lock(hashtext(current_schema()), hashtext('%s'))", config.AdvisoryLock)
+	if config.LockFunction != "" {
+		lock = fmt.Sprintf("%s('%s')", config.LockFunction, config.AdvisoryLock)
+	}
 	return fmt.Sprintf(`    -- Triggers on %s take this lock on every write: take it before the rows' own.
-    perform pg_advisory_xact_lock(hashtext(current_schema()), hashtext('%s'));
+    perform %s;
 
-`, config.Table, config.AdvisoryLock)
+`, config.Table, lock)
 }
 
 func (config Config) scopeExpr() string {
@@ -170,6 +179,9 @@ func Validate(configs []Config) error {
 		}
 		if config.AdvisoryLock != "" && !sqlIdentifierPattern.MatchString(config.AdvisoryLock) {
 			return fmt.Errorf("fractional index config %q: AdvisoryLock %q must match %s", config.Table, config.AdvisoryLock, sqlIdentifierPattern)
+		}
+		if config.LockFunction != "" && (config.AdvisoryLock == "" || !sqlIdentifierPattern.MatchString(config.LockFunction)) {
+			return fmt.Errorf("fractional index config %q: LockFunction %q needs an AdvisoryLock and must match %s", config.Table, config.LockFunction, sqlIdentifierPattern)
 		}
 		for _, name := range config.functionNames() {
 			if len(name) > postgresMaxIdentifierSize {
