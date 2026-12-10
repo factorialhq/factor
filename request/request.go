@@ -3,7 +3,8 @@ Package request is the core of a unit of work: a Session (a context, the transac
 request's id) and the hooks a write runs in its transaction before it commits.
 
 The app picks its own actor type, and builds on Session for what else its writes carry. What every write must check or
-react to (plugin hooks, approval rules, validations) runs as FinishHooks once the write's own work is done. Nothing here
+react to (plugin hooks, approval rules, validations) it pushes to the session's Queues, and runs as FinishHooks once
+the write's own work is done. Nothing here
 enforces that: the code that commits the write must call FinishWrite first, and a write committed without it skips them.
 */
 package request
@@ -20,18 +21,20 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Session is what queries run in (a psql.Session), with who they run for and the id of the request they belong to.
+// Session is what queries run in (a psql.Session), with who they run for, the id of the request they belong to, and
+// the queues its writes add to for the FinishHooks.
 type Session[A any] struct {
-	Ctx   context.Context
-	Tx    pgx.Tx
-	Actor A
-	ReqId uuid.UUID
+	Ctx    context.Context
+	Tx     pgx.Tx
+	Actor  A
+	ReqId  uuid.UUID
+	Queues *Queues
 }
 
-// New starts a session in tx, with no actor yet, under ctx's request id or a new one.
-func New[A any](ctx context.Context, tx pgx.Tx) Session[A] {
+// New starts a session in tx, with no actor yet, under ctx's request id or a new one, with an empty queue for each key.
+func New[A any](ctx context.Context, tx pgx.Tx, queues ...queueKey) Session[A] {
 	ctx = WithID(ctx)
-	return Session[A]{Ctx: ctx, Tx: tx, ReqId: ID(ctx)}
+	return Session[A]{Ctx: ctx, Tx: tx, ReqId: ID(ctx), Queues: NewQueues(queues...)}
 }
 
 // Context and Querier make a Session the psql.Session queries run in
