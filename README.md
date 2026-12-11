@@ -36,7 +36,7 @@ go get github.com/factorialhq/factor/psql
 | `storage` | Objects under string keys behind one `Store` (put, get, delete): S3 or any S3-compatible service, large or unseekable bodies in multipart |
 | `sse` | Zero-copy SSE writer and Datastar `patch-elements` framing |
 | `ui` | Server-rendered components for gomponents and Datastar: modals, toasts, confirm buttons, form modals, fixed-list pickers, click-to-edit text, dropdown menus, tabs, tables, badges, inputs, tooltips, avatars, presence. Tailwind v4; see its README |
-| `web` | What an app's HTTP handlers share: the request (`RequestContext`, generic over the app's session), handler func types and their outputs (HTML read, Datastar write patches, API JSON), the HTML and JSON writers, and the names of the request headers a write carries (dry run, refresh scope, success redirect, dialog close), under a prefix the app picks |
+| `web` | What an app's HTTP handlers share: the request (`RequestContext`, generic over the app's session), handler func types and their outputs (HTML read, Datastar write patches, API JSON), the HTML and JSON writers, the names of the request headers a write carries (dry run, refresh scope, success redirect, dialog close), under a prefix the app picks, and a `Refresher` that answers a browser write over SSE: re-renders its page or refresh scope in-process through the app's router, redirects to a same-origin path, patches nav counts |
 
 ## Developing
 
