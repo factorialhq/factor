@@ -22,5 +22,6 @@ func generate() ([]byte, error) {
 	return signalgen.Generate(signalgen.Config{Package: "uisignals", Regenerate: "go generate"},
 		signalgen.Def[uidefs.ClickToEdit](),
 		signalgen.Def[uidefs.IconDropdownMenu](),
+		signalgen.Def[uidefs.CollectionSignals](),
 	)
 }

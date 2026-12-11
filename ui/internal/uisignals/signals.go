@@ -6,6 +6,7 @@ package uisignals
 import (
 	"github.com/factorialhq/factor/ds"
 	"github.com/factorialhq/factor/ui/internal/uidefs"
+	"github.com/google/uuid"
 	"strings"
 )
 
@@ -34,6 +35,33 @@ func (s ClickToEdit) InitExpr(input uidefs.ClickToEdit) ds.Expr[ClickToEdit] {
 		ds.Init(s.EditMode, ds.Lit(input.EditMode)),
 		ds.Init(s.DraftValue, ds.Lit(input.DraftValue)),
 		ds.Init(s.Expanded, ds.Lit(input.Expanded)),
+	)
+}
+
+type CollectionSignals struct {
+	ds.Signal[uidefs.CollectionSignals]
+	SelectedIds       ds.Signal[[]uuid.UUID] `json:"selectedIds"`
+	VisibleIds        ds.Signal[[]uuid.UUID] `json:"visibleIds"`
+	SelectionAnchorId ds.Signal[string]      `json:"selectionAnchorId"`
+	AreAllSelected    ds.Signal[bool]        `json:"areAllSelected"`
+}
+
+func CollectionSignals_New(prefix string) CollectionSignals {
+	return CollectionSignals{
+		Signal:            ds.Signal[uidefs.CollectionSignals]{Path: prefix},
+		SelectedIds:       ds.Signal[[]uuid.UUID]{Path: transientPath(prefix + "selectedIds")},
+		VisibleIds:        ds.Signal[[]uuid.UUID]{Path: transientPath(prefix + "visibleIds")},
+		SelectionAnchorId: ds.Signal[string]{Path: transientPath(prefix + "selectionAnchorId")},
+		AreAllSelected:    ds.Signal[bool]{Path: transientPath(prefix + "areAllSelected")},
+	}
+}
+
+func (s CollectionSignals) InitExpr(input uidefs.CollectionSignals) ds.Expr[CollectionSignals] {
+	return ds.Signals[CollectionSignals](
+		ds.Init(s.SelectedIds, ds.Lit(input.SelectedIds)),
+		ds.Init(s.VisibleIds, ds.Lit(input.VisibleIds)),
+		ds.Init(s.SelectionAnchorId, ds.Lit(input.SelectionAnchorId)),
+		ds.Init(s.AreAllSelected, ds.Lit(input.AreAllSelected)),
 	)
 }
 
