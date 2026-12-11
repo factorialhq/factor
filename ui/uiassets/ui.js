@@ -303,4 +303,56 @@ window.ui = {
       }
     }
   },
+  // a collection row's click as the selection it makes, {selectedIds, selectionAnchorId}: toggles the row, or with
+  // shift held (allowRange) adds the visible rows from the anchor to it. A click on a link inside the row selects nothing.
+  collectionSelectionFromEvent(
+    evt,
+    subjectId,
+    selectedIds,
+    visibleIds,
+    selectionAnchorId,
+    allowRange,
+  ) {
+    if (evt.target.closest("a")) return null;
+
+    if (allowRange && evt.shiftKey) {
+      const anchorIndex = visibleIds.indexOf(selectionAnchorId);
+      const subjectIndex = visibleIds.indexOf(subjectId);
+      if (anchorIndex !== -1 && subjectIndex !== -1) {
+        const start = Math.min(anchorIndex, subjectIndex);
+        const end = Math.max(anchorIndex, subjectIndex);
+        const rangeIds = visibleIds.slice(start, end + 1);
+        return {
+          selectedIds: [
+            ...selectedIds,
+            ...rangeIds.filter((id) => !selectedIds.includes(id)),
+          ],
+          selectionAnchorId,
+        };
+      }
+    }
+
+    return {
+      selectedIds: selectedIds.includes(subjectId)
+        ? selectedIds.filter((id) => id !== subjectId)
+        : [...selectedIds, subjectId],
+      selectionAnchorId: subjectId,
+    };
+  },
+
+  // paints selectedIds onto the [data-collection-row]s under collectionBody: each row's data-selected and its checkbox
+  syncCollectionSelection(collectionBody, selectedIds) {
+    if (!collectionBody) return;
+    collectionBody.querySelectorAll("[data-collection-row]").forEach((row) => {
+      const selected = selectedIds.includes(row.dataset.collectionId);
+      row.dataset.selected = selected ? "true" : "false";
+      const checkbox = row.querySelector(
+        "[data-collection-selection-checkbox]",
+      );
+      checkbox?.setAttribute("aria-checked", selected ? "true" : "false");
+      checkbox?.classList.toggle("is-selected", selected);
+      checkbox?.classList.toggle("!border-blue-600", selected);
+      checkbox?.classList.toggle("!bg-blue-600", selected);
+    });
+  },
 };

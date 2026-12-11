@@ -1,0 +1,72 @@
+/*
+  The collection component's classes, imported by ../ui.css, and a @source for its Go files. Its selection script is
+  ui.collectionSelectionFromEvent and ui.syncCollectionSelection in ../uiassets/ui.js.
+*/
+@source "./*.go";
+
+@layer components {
+    .collection-list-row {
+        @apply flex min-h-8 items-center gap-1 px-2 py-1.5 transition-colors hover:bg-fill;
+        content-visibility: auto;
+    }
+
+    /* a gallery card holds popovers, tooltips and dialogs, so it skips the rows' content-visibility */
+    .collection-card {
+        @apply flex min-h-64 min-w-0 flex-col gap-3 rounded border border-border bg-surface p-3;
+    }
+
+    .collection-table-row {
+        @apply h-8 hover:bg-fill;
+        content-visibility: auto;
+    }
+
+    /* a link inside a row that is a destination of its own takes the hover from the row, so it is clear what a click opens */
+    .collection-list-row:has(.collection-row-target:hover) {
+        background-color: transparent;
+    }
+
+    .collection-cell {
+        @apply px-2 py-1.5 text-xs whitespace-nowrap align-middle;
+    }
+
+    .collection-feature-cell {
+        @apply w-px px-2 py-1 whitespace-nowrap align-middle;
+    }
+
+    .collection-feature-header {
+        @apply w-px px-2 py-1;
+    }
+
+    /* per-row markup, so its styles live here rather than repeated in every row's class attribute */
+    .collection-selection-checkbox {
+        @apply relative mt-3 mr-4 grid size-4 shrink-0 place-items-center border border-border bg-surface transition-colors duration-100 hover:border-blue-600 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2;
+    }
+
+    .collection-link {
+        @apply font-medium text-link underline decoration-muted underline-offset-2 hover:text-link-hover;
+    }
+
+    .collection-selection-checkbox::after {
+        content: "";
+        width: 0.25rem;
+        height: 0.55rem;
+        border-right: 2px solid white;
+        border-bottom: 2px solid white;
+        opacity: 0;
+        transform: rotate(45deg) translate(-1px, -1px);
+        transition: opacity 100ms;
+    }
+
+    .collection-selection-checkbox[aria-checked="true"]::after {
+        opacity: 1;
+    }
+
+    .collection-selection-checkbox.is-selected::after {
+        opacity: 1;
+    }
+
+    /* paint containment would clip an open tooltip, so its row drops it while one is open */
+    :is(.collection-list-row, .collection-table-row):has(.nice-tooltip:is(:hover, :focus-visible, :has(:focus-visible))) {
+        content-visibility: visible;
+    }
+}

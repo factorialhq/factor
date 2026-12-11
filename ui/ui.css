@@ -1,9 +1,14 @@
 /*
   github.com/factorialhq/factor/ui for Tailwind v4: the tokens its components' classes use (bg-surface, text-muted, border-border...),
-  each a CSS variable from uiassets/theme.css, its few component classes, and a @source for its Go files. Import it
-  from the app's Tailwind entry, after tailwindcss/theme: @import "<path to pkg/ui>/ui.css";
+  each a CSS variable from uiassets/theme.css, its few component classes (plus collection/collection.css's .collection-*
+  ones, imported below), and a @source for its Go and JS files. Import it from the app's Tailwind entry, after
+  tailwindcss/theme: @import "<path to pkg/ui>/ui.css";
 */
+@import "./collection/collection.css";
+
 @source "./*.go";
+/* ui.js toggles a few utilities itself (the selected collection checkbox's !border-blue-600, !bg-blue-600) */
+@source "./uiassets/*.js";
 
 @theme {
     /* =========================

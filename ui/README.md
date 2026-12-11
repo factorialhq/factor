@@ -14,8 +14,9 @@ It needs three things: Tailwind v4 for the classes, the stylesheet and scripts i
 handler mounted.
 
 **Tailwind.** Import `ui.css` from your Tailwind entry, after Tailwind's theme. It brings the color, font and spacing
-tokens the components' classes use, a few component classes, and an `@source` for this package's Go files, so
-Tailwind finds the classes the components render:
+tokens the components' classes use, a few component classes (and the collection's `.collection-*` classes, imported
+from `collection/collection.css`), and an `@source` for this package's Go and JS files, so Tailwind finds the classes
+the components render:
 
 ```css
 @import "tailwindcss";
