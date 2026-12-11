@@ -1,5 +1,5 @@
-// Package web holds what an app's HTTP handlers share with its pages: for now, the names of the request headers a page
-// sends with a write.
+// Package web holds what an app's HTTP handlers share: the request they take, the outputs they return and the writers
+// that send them, and the names of the request headers a page sends with a write.
 package web
 
 // DefaultHeaderPrefix is the prefix an app uses unless it picks its own
