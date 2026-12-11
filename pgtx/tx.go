@@ -1,7 +1,8 @@
 /*
 Package pgtx runs a function in a Postgres transaction on a pgxpool connection: it commits when asked and the function
-succeeds, rolls back otherwise (an error, a panic, or a read that asked not to commit), and runs what the function
-queued with AfterCommit once the commit is through and the connection is back in the pool.
+succeeds, rolls back otherwise (an error, a panic, or a read that asked not to commit). What the function queued with
+BeforeCommit runs in the transaction just before it commits, and can still roll it back; what it queued with
+AfterCommit runs once the commit is through and the connection is back in the pool.
 
 An app sees each transaction through Hooks: to measure it, and to log what failed before the function ran. Connection
 setup (a search_path, say) belongs in the pool's config, so every connection has it whether or not a hook ran. pgxpool
@@ -64,7 +65,7 @@ func run[T any](ctx context.Context, acquireCtx context.Context, pool *pgxpool.P
 	}
 	// Deferred next so it runs once the connection is back in the pool, for the same reason: an after commit function
 	// that starts a transaction of its own never holds two connections at once
-	var hooked *afterCommitTx
+	var hooked *commitTx
 	committed := false
 	defer func() {
 		if committed {
@@ -101,13 +102,16 @@ func run[T any](ctx context.Context, acquireCtx context.Context, pool *pgxpool.P
 	}
 	// rolls back on an error, a panic, or a run that doesn't commit; a no-op once committed
 	defer tx.Rollback(ctx)
-	hooked = &afterCommitTx{Tx: tx}
+	hooked = &commitTx{Tx: tx}
 	result, err := fn(hooked)
 	if err != nil {
 		return zero, err
 	}
 	if !commit {
 		return result, nil
+	}
+	if err = hooked.runBeforeCommit(); err != nil {
+		return zero, err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return zero, err
@@ -122,6 +126,16 @@ func failed(ctx context.Context, err error) {
 	}
 }
 
+/*
+BeforeCommitter is the transaction Run hands its function: BeforeCommit queues fn to run in it once the function
+returned without error, just before COMMIT, in the order added (one may add more). The first error stops them and rolls
+the transaction back, and Run returns it; a panic rolls back too. A transaction Run won't commit never runs them: it rolls
+back anyway. Reach it from a pgx.Tx with a type assertion; a savepoint (tx.Begin) isn't one.
+*/
+type BeforeCommitter interface {
+	BeforeCommit(fn func() error)
+}
+
 // AfterCommitter is the transaction Run hands its function: AfterCommit queues fn to run once the transaction commits,
 // never when it rolls back. Reach it from a pgx.Tx with a type assertion; a savepoint (tx.Begin) isn't one.
 type AfterCommitter interface {
@@ -129,22 +143,37 @@ type AfterCommitter interface {
 }
 
 /*
-afterCommitTx collects what to run once the transaction commits. Run on the committing goroutine, in the order added,
-after the connection is back in the pool and before Run returns: so a write handler's response goes out after them, and
-one may start a transaction of its own.
+commitTx collects what to run just before the transaction commits, and once it has. The after commit ones run on the
+committing goroutine, in the order added, after the connection is back in the pool and before Run returns: so a write
+handler's response goes out after them, and one may start a transaction of its own.
 */
-type afterCommitTx struct {
+type commitTx struct {
 	pgx.Tx
-	afterCommit []func()
+	beforeCommit []func() error
+	afterCommit  []func()
 }
 
-func (t *afterCommitTx) AfterCommit(fn func()) {
+func (t *commitTx) BeforeCommit(fn func() error) {
+	t.beforeCommit = append(t.beforeCommit, fn)
+}
+
+// runs each before commit function, by index: one may queue more, which run after it
+func (t *commitTx) runBeforeCommit() error {
+	for i := 0; i < len(t.beforeCommit); i++ {
+		if err := t.beforeCommit[i](); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *commitTx) AfterCommit(fn func()) {
 	t.afterCommit = append(t.afterCommit, fn)
 }
 
 // runs each function, a panicking one only logged: the transaction committed, so failing its caller now would report a
 // write that happened as one that didn't
-func (t *afterCommitTx) runAfterCommit() {
+func (t *commitTx) runAfterCommit() {
 	for _, fn := range t.afterCommit {
 		func() {
 			defer func() {

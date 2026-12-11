@@ -43,7 +43,13 @@ Queues is a session's handle to its queues, one per QueueKey: copies of a sessio
 work, the write runs it. A copy that needs one of its own (a script whose logs are kept apart) swaps it in with
 QueueKey.Swap, which leaves the other copies' handle as it was.
 */
-type Queues struct{ byKey map[any]any }
+type Queues struct {
+	byKey map[any]any
+	// shared by every handle Swap makes from the same NewQueues
+	from *queuedFrom
+}
+
+type queuedFrom struct{ session any }
 
 // QueueKey names one Queue of T in Queues. Declare each once, as a package variable.
 type QueueKey[T any] struct{ name string }
@@ -61,7 +67,7 @@ func (k *QueueKey[T]) newQueue() any { return &Queue[T]{} }
 // NewQueues makes a handle with an empty Queue for each key. A session's queues are all made up front, so copies
 // that swap one still share the rest.
 func NewQueues(keys ...queueKey) *Queues {
-	qs := &Queues{byKey: make(map[any]any, len(keys))}
+	qs := &Queues{byKey: make(map[any]any, len(keys)), from: &queuedFrom{}}
 	for _, key := range keys {
 		qs.byKey[key] = key.newQueue()
 	}
@@ -79,8 +85,9 @@ func (k *QueueKey[T]) In(qs *Queues) *Queue[T] {
 
 // Swap returns a copy of qs with q as k's Queue, nil for none; it shares qs's other queues. qs itself is unchanged.
 func (k *QueueKey[T]) Swap(qs *Queues, q *Queue[T]) *Queues {
-	swapped := &Queues{byKey: make(map[any]any, 1)}
+	swapped := &Queues{byKey: make(map[any]any, 1), from: &queuedFrom{}}
 	if qs != nil {
+		swapped.from = qs.from
 		for key, queue := range qs.byKey {
 			swapped.byKey[key] = queue
 		}
@@ -91,4 +98,22 @@ func (k *QueueKey[T]) Swap(qs *Queues, q *Queue[T]) *Queues {
 		swapped.byKey[k] = q
 	}
 	return swapped
+}
+
+// QueuedFrom records session as the one work for qs's FinishHooks was last queued from, see LastQueuedFrom. Every
+// handle Swap made from the same NewQueues shares it. A nil qs records nothing.
+func (qs *Queues) QueuedFrom(session any) {
+	if qs != nil && qs.from != nil {
+		qs.from.session = session
+	}
+}
+
+// LastQueuedFrom is the session work was last queued from (QueuedFrom), ok false when none was or it isn't an S: whom
+// a write that never said whom it finishes as finishes as.
+func LastQueuedFrom[S any](qs *Queues) (session S, ok bool) {
+	if qs == nil || qs.from == nil {
+		return session, false
+	}
+	session, ok = qs.from.session.(S)
+	return session, ok
 }

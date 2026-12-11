@@ -235,6 +235,49 @@ func TestAfterCommitRunsOnlyOnceCommittedInOrder(t *testing.T) {
 	}
 }
 
+// before commit functions run in the transaction just before it commits, in order and with any they add; the first
+// error rolls the write back and is what Run returns. A run that doesn't commit never runs them.
+func TestBeforeCommitRunsInTheTransactionAndItsErrorRollsBack(t *testing.T) {
+	t.Parallel()
+	ctx, pool, _ := setup(t, 1)
+	var ran []string
+	before := func(commit bool, fail error) (int, error) {
+		return Run(ctx, pool, commit, func(tx pgx.Tx) (int, error) {
+			committer := tx.(BeforeCommitter)
+			committer.BeforeCommit(func() error {
+				ran = append(ran, "first")
+				// the transaction is still open: what it writes commits with the rest
+				_, err := insert(ctx, t)(tx)
+				committer.BeforeCommit(func() error { ran = append(ran, "added"); return nil })
+				return err
+			})
+			committer.BeforeCommit(func() error { ran = append(ran, "second"); return fail })
+			committer.BeforeCommit(func() error { ran = append(ran, "after the failure"); return nil })
+			return insert(ctx, t)(tx)
+		})
+	}
+	if _, err := before(true, nil); err != nil || count(ctx, t, pool) != 2 {
+		t.Fatalf("a run that commits writes what its before commit functions did: %v", err)
+	}
+	if want := []string{"first", "second", "after the failure", "added"}; !slices.Equal(ran, want) {
+		t.Fatalf("ran %v, want %v", ran, want)
+	}
+
+	ran = nil
+	failure := errors.New("refused at commit")
+	if _, err := before(true, failure); !errors.Is(err, failure) || count(ctx, t, pool) != 2 {
+		t.Fatalf("a before commit function's error is returned and rolls the write back: %v", err)
+	}
+	if want := []string{"first", "second"}; !slices.Equal(ran, want) {
+		t.Fatalf("ran %v, want %v: the first error stops them", ran, want)
+	}
+
+	ran = nil
+	if _, err := before(false, nil); err != nil || len(ran) != 0 {
+		t.Fatalf("a run that doesn't commit ran %v: %v", ran, err)
+	}
+}
+
 // an after commit function runs once the connection is back in the pool, so one that starts a transaction of its own
 // holds one connection, not two: on a pool of one it would otherwise wait on itself forever
 func TestAfterCommitRunsOnceTheConnectionIsBack(t *testing.T) {
