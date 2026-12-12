@@ -12,6 +12,7 @@ go get github.com/factorialhq/factor/psql
 
 | Package | What |
 |---|---|
+| `auth` | What sign-in, sessions, roles and API keys stand on. So far its schema (users, login sessions, roles, permissions, user roles, API keys), the package's own SQL that an app copies into its declarative schema with `Write` and migrates with its own. No tenant column: an app keeps one database per tenant, and drops a global unique constraint for a scoped one if it shares a database |
 | `assets` | Embedded static files under a content-digest version: immutable caching, no build step |
 | `dbgen` | Generates typed `psql` helpers from the database's catalog: columns, row structs and scanners, insert and bulk update functions. Column comments mark view columns `@not_nullable` or `@primary_key` |
 | `errs` | Asserts that panic out of a request, `ValidationError` (400, message shown) and `PermissionError` (403), and a `Recoverer` middleware that logs the panic and maps it to a status and message for the app's error writer |
