@@ -7,6 +7,7 @@ require (
 	github.com/dmarkham/enumer v1.6.3
 	github.com/eduardolat/gomponents-lucide v1.5.0
 	github.com/google/uuid v1.6.0
+	github.com/starfederation/datastar-go v1.1.0
 	golang.org/x/text v0.36.0
 	maragu.dev/gomponents v1.2.0
 )
@@ -20,7 +21,6 @@ require (
 	github.com/jackc/pgx/v5 v5.8.0 // indirect
 	github.com/jackc/puddle/v2 v2.2.2 // indirect
 	github.com/klauspost/compress v1.18.0 // indirect
-	github.com/starfederation/datastar-go v1.1.0 // indirect
 	github.com/valyala/bytebufferpool v1.0.0 // indirect
 	golang.org/x/sync v0.22.0 // indirect
 )

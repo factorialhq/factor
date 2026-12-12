@@ -69,6 +69,11 @@ func (s QuerySignals[Q, F, QS, FS]) Query() QS {
 	return s.newQuery(s.queryPath())
 }
 
+// QuerySignal is the query signal itself, the one Query's fields belong to
+func (s QuerySignals[Q, F, QS, FS]) QuerySignal() ds.Signal[Q] {
+	return ds.Signal[Q]{Path: s.queryPath()}
+}
+
 // NewFilter is the filter being edited's typed fields
 func (s QuerySignals[Q, F, QS, FS]) NewFilter() FS {
 	return s.newFilter(s.newFilterPath())

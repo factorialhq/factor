@@ -5,6 +5,17 @@ table, picker or kanban board, with selection and bulk actions, built on query.
 So far it holds the enums that configure a collection: how it displays (CollectionDisplayMode), what a render
 returns (CollectionRenderMode), and how rows are selected (CollectionSelectType). It also has the collection's signals
 (CollectionSignals for row selection, and QuerySignals for the query control, generic over the app's query and filter
-types), the HTML ids of its elements (GetCollectionIds) and its test ids (GetCollectionTestIDs).
+types), the HTML ids of its elements (GetCollectionIds) and its test ids (GetCollectionTestIDs), and its core: the
+input a handler fills in (CollectionInput), the render context made from it (CollectionCtx_New, CRenderCtx), the
+render entry point (Collection) and the requests that re-run its query (CRunQuery).
+
+The core is generic over the app's own types, which this package can't name:
+  - Q is its query, which Engine makes pkg/query's (Query), and F its filter
+  - QS and FS are the typed signals of the query's and the filter's fields (see QuerySignals)
+  - N is a query node, which the context carries for the page's controls, e.g. the search placeholder and sort options
+  - H is the filter UI's app behavior, which the context carries for the filter controls
+  - C names which page a saved view belongs to (see CSavedViewActive)
+
+The app says how to read them once, with NewApp, and wraps the core in aliases over its types.
 */
 package collection
