@@ -54,8 +54,8 @@ type QuerySignals[Q, F, QS, FS any] struct {
 func QuerySignals_New[Q, F, QS, FS any](prefix string, newQuery func(path string) QS, newFilter func(path string) FS) QuerySignals[Q, F, QS, FS] {
 	return QuerySignals[Q, F, QS, FS]{
 		Signal:       ds.Signal[QuerySignalsInput[Q, F]]{Path: prefix},
-		AddingFilter: ds.Signal[bool]{Path: transientPath(prefix + "addingFilter")},
-		FirstField:   ds.Signal[string]{Path: transientPath(prefix + "firstField")},
+		AddingFilter: ds.Signal[bool]{Path: addingFilterPath(prefix)},
+		FirstField:   ds.Signal[string]{Path: firstFieldPath(prefix)},
 		DraftSearch:  ds.Signal[string]{Path: transientPath(prefix + "search")},
 		NextCursor:   ds.Signal[string]{Path: transientPath(prefix + "nextCursor")},
 		PageParams:   ds.Signal[[]string]{Path: transientPath(prefix + "pageParams")},
@@ -66,32 +66,44 @@ func QuerySignals_New[Q, F, QS, FS any](prefix string, newQuery func(path string
 
 // Query is the query signal's typed fields
 func (s QuerySignals[Q, F, QS, FS]) Query() QS {
-	return s.newQuery(s.queryPath())
+	return s.newQuery(queryPath(s.Signal.Path))
 }
 
 // QuerySignal is the query signal itself, the one Query's fields belong to
 func (s QuerySignals[Q, F, QS, FS]) QuerySignal() ds.Signal[Q] {
-	return ds.Signal[Q]{Path: s.queryPath()}
+	return ds.Signal[Q]{Path: queryPath(s.Signal.Path)}
 }
 
 // NewFilter is the filter being edited's typed fields
 func (s QuerySignals[Q, F, QS, FS]) NewFilter() FS {
-	return s.newFilter(s.newFilterPath())
+	return s.newFilter(newFilterPath(s.Signal.Path))
 }
 
-func (s QuerySignals[Q, F, QS, FS]) queryPath() string {
-	return transientPath(s.Signal.Path + "query")
+// queryPath is the query signal's path in the collection whose signals start with prefix
+func queryPath(prefix string) string {
+	return transientPath(prefix + "query")
 }
 
-func (s QuerySignals[Q, F, QS, FS]) newFilterPath() string {
-	return transientPath(s.Signal.Path + "newFilter")
+// newFilterPath is the edited filter signal's path in the collection whose signals start with prefix
+func newFilterPath(prefix string) string {
+	return transientPath(prefix + "newFilter")
+}
+
+// addingFilterPath is the adding filter signal's path in the collection whose signals start with prefix
+func addingFilterPath(prefix string) string {
+	return transientPath(prefix + "addingFilter")
+}
+
+// firstFieldPath is the first field signal's path in the collection whose signals start with prefix
+func firstFieldPath(prefix string) string {
+	return transientPath(prefix + "firstField")
 }
 
 // InitExpr initialises every query signal from input
 func (s QuerySignals[Q, F, QS, FS]) InitExpr(input QuerySignalsInput[Q, F]) ds.Expr[QuerySignals[Q, F, QS, FS]] {
 	return ds.Signals[QuerySignals[Q, F, QS, FS]](
-		ds.Init(ds.Signal[Q]{Path: s.queryPath()}, ds.Lit(input.Query)),
-		ds.Init(ds.Signal[F]{Path: s.newFilterPath()}, ds.Lit(input.NewFilter)),
+		ds.Init(s.QuerySignal(), ds.Lit(input.Query)),
+		ds.Init(ds.Signal[F]{Path: newFilterPath(s.Signal.Path)}, ds.Lit(input.NewFilter)),
 		ds.Init(s.AddingFilter, ds.Lit(input.AddingFilter)),
 		ds.Init(s.FirstField, ds.Lit(input.FirstField)),
 		ds.Init(s.DraftSearch, ds.Lit(input.DraftSearch)),

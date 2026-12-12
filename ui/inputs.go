@@ -41,13 +41,13 @@ func StyledInput(inputId string, labelName string, children ...Node) Node {
 		Class("block"),
 		Span(
 			Class("text-[10px] font-semibold uppercase tracking-wider text-muted"),
-			Text(snakeToDisplay(labelName)),
+			Text(SnakeToDisplay(labelName)),
 		),
 		Input(inputAttrs...),
 	)
 }
 
-// "part_number" as "Part Number"
-func snakeToDisplay(s string) string {
+// SnakeToDisplay is "part_number" as "Part Number"
+func SnakeToDisplay(s string) string {
 	return cases.Title(language.English).String(strings.ReplaceAll(s, "_", " "))
 }
