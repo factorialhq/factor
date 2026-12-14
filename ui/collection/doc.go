@@ -7,10 +7,11 @@ returns (CollectionRenderMode), and how rows are selected (CollectionSelectType)
 (CollectionSignals for row selection, and QuerySignals for the query control, generic over the app's query and filter
 types), the HTML ids of its elements (GetCollectionIds) and its test ids (GetCollectionTestIDs), and its core: the
 input a handler fills in (CollectionInput), the render context made from it (CollectionCtx_New, CRenderCtx), the
-render entry point (Collection) and the requests that re-run its query (CRunQuery). Its filter controls
-(CollectionFilters) and their editor panes (CollectionFilterEditorNode, CollectionFilterEditorField) are generic over
-the app's node, relationship, field type and operator names, and take the app's requests and schema lookups as
-CFilterHooks.
+render entry point (Collection) and the requests that re-run its query (CRunQuery). Its content renders the rows as a
+list (KItems), a grid of cards (KGallery) or a table (KGoldenTable), with features (KContentFeature) for pagination,
+infinite scroll, selection and reordering. Its filter controls (CollectionFilters) and their editor panes
+(CollectionFilterEditorNode, CollectionFilterEditorField) are generic over the app's node, relationship, field type and
+operator names, and take the app's requests and schema lookups as CFilterHooks.
 
 The core is generic over the app's own types, which this package can't name:
   - Q is its query, which Engine makes pkg/query's (Query), and F its filter
