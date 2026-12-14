@@ -1,0 +1,316 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/factorialhq/factor/psql"
+
+	"github.com/aarondl/opt/omit"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// accessPool connects to DATABASE_URL, nil when it isn't set
+var accessPool = sync.OnceValues(func() (*pgxpool.Pool, error) {
+	url := os.Getenv("DATABASE_URL")
+	if url == "" {
+		return nil, nil
+	}
+	return pgxpool.New(context.Background(), url)
+})
+
+type accessTx struct {
+	ctx context.Context
+	tx  pgx.Tx
+}
+
+func (s accessTx) Context() context.Context { return s.ctx }
+func (s accessTx) Querier() psql.Querier    { return s.tx }
+
+func (s accessTx) exec(t *testing.T, sql string, args ...any) {
+	t.Helper()
+	if _, err := s.tx.Exec(s.ctx, sql, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+/*
+accessSession is a transaction holding the schema/ tables in a schema of its own, rolled back after the test, so it
+leaves nothing behind and needs no database of its own
+*/
+func accessSession(t *testing.T) accessTx {
+	t.Helper()
+	t.Parallel()
+	pool, err := accessPool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pool == nil {
+		t.Skip("DATABASE_URL isn't set")
+	}
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	s := accessTx{ctx: ctx, tx: tx}
+	schema := pgx.Identifier{"auth_access_" + uuid.NewString()}.Sanitize()
+	s.exec(t, "create schema "+schema)
+	s.exec(t, "set local search_path to "+schema)
+	for _, file := range RenderFiles() {
+		s.exec(t, file.Content)
+	}
+	return s
+}
+
+// noErr(f())(t) is f's value, failing the test on its error
+func noErr[T any](v T, err error) func(t *testing.T) T {
+	return func(t *testing.T) T {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+}
+
+func addUser(t *testing.T, s accessTx, email string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := s.tx.QueryRow(s.ctx, "insert into users(email, name) values ($1, $1) returning id", email).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestOrgApiKeys(t *testing.T) {
+	s := accessSession(t)
+	store := PostgresAccess{}
+	tokens := []string{noErr(NewApiKeyToken("org_"))(t), noErr(NewApiKeyToken("org_"))(t)}
+	given := uuid.New()
+	keys := noErr(store.OrgApiKeysCreate(s, []OrgApiKeyCreate{
+		{Token: tokens[0], Description: "first"},
+		{Id: given, Token: tokens[1], Description: "second"},
+	}))(t)
+	if len(keys) != 2 || keys[0].Description != "first" || keys[1].Id != given || keys[1].KeyType != ApiKeyTypeOrg {
+		t.Fatalf("created %+v", keys)
+	}
+
+	found := noErr(store.OrgApiKeyByToken(s, tokens[0]))(t)
+	if found.Id != keys[0].Id {
+		t.Fatalf("found %+v, want %s", found, keys[0].Id)
+	}
+	if _, err := store.OrgApiKeyByToken(s, "org_unknown"); !errors.Is(err, ErrApiKeyNotFound) {
+		t.Fatalf("unknown token: %v", err)
+	}
+	if _, err := store.UserApiKeyByToken(s, tokens[0]); !errors.Is(err, ErrApiKeyNotFound) {
+		t.Fatalf("an ORG key logs in as a user: %v", err)
+	}
+
+	if n := noErr(store.ApiKeysRevoke(s, []uuid.UUID{keys[0].Id}))(t); n != 1 {
+		t.Fatalf("revoked %d", n)
+	}
+	if n := noErr(store.ApiKeysRevoke(s, []uuid.UUID{keys[0].Id}))(t); n != 0 {
+		t.Fatalf("revoked again %d", n)
+	}
+	if _, err := store.OrgApiKeyByToken(s, tokens[0]); !errors.Is(err, ErrApiKeyNotFound) {
+		t.Fatalf("revoked key: %v", err)
+	}
+	got := noErr(store.ApiKeysGet(s, []uuid.UUID{keys[0].Id, keys[1].Id}))(t)
+	revoked := slices.IndexFunc(got, func(k ApiKey) bool { return k.Id == keys[0].Id })
+	if len(got) != 2 || revoked < 0 || !got[revoked].RevokedAt.IsValue() {
+		t.Fatalf("got %+v", got)
+	}
+
+	s.exec(t, "update api_keys set created_at = now() - interval '2 days', expires_at = now() - interval '1 day' where id = $1", keys[1].Id)
+	if _, err := store.OrgApiKeyByToken(s, tokens[1]); !errors.Is(err, ErrApiKeyNotFound) {
+		t.Fatalf("expired key: %v", err)
+	}
+}
+
+func TestUserApiKeys(t *testing.T) {
+	s := accessSession(t)
+	store := PostgresAccess{}
+	alice, bob := addUser(t, s, "alice@example.com"), addUser(t, s, "bob@example.com")
+	tokens := []string{noErr(NewApiKeyToken("usr_"))(t), noErr(NewApiKeyToken("usr_"))(t)}
+	keys := noErr(store.UserApiKeysCreate(s, []UserApiKeyCreate{
+		{UserId: alice, Token: tokens[0], Description: "alice's"},
+		{UserId: bob, Token: tokens[1], Description: "bob's"},
+	}))(t)
+	if len(keys) != 2 || keys[0].UserId != alice || keys[1].UserId != bob || keys[1].Description != "bob's" {
+		t.Fatalf("created %+v", keys)
+	}
+	s.exec(t, "update api_keys set created_at = now() - interval '1 hour' where id = $1", keys[0].ApiKeyId)
+	list := noErr(store.UserApiKeysList(s))(t)
+	if len(list) != 2 || list[0].Id != keys[1].Id || list[1].Id != keys[0].Id {
+		t.Fatalf("list %+v, want newest first", list)
+	}
+	got := noErr(store.UserApiKeysGet(s, []uuid.UUID{keys[0].Id}))(t)
+	if len(got) != 1 || got[0].ApiKeyId != keys[0].ApiKeyId {
+		t.Fatalf("got %+v", got)
+	}
+
+	holder := noErr(store.UserApiKeyByToken(s, tokens[0]))(t)
+	if holder != (UserApiKeyHolder{UserId: alice, TimeZone: "UTC", UserApiKeyId: keys[0].Id}) {
+		t.Fatalf("holder %+v", holder)
+	}
+	if _, err := store.OrgApiKeyByToken(s, tokens[0]); !errors.Is(err, ErrApiKeyNotFound) {
+		t.Fatalf("a USER key logs in as an org: %v", err)
+	}
+	s.exec(t, "update users set active = false where id = $1", alice)
+	if _, err := store.UserApiKeyByToken(s, tokens[0]); !errors.Is(err, ErrApiKeyNotFound) {
+		t.Fatalf("inactive user's key: %v", err)
+	}
+	noErr(store.ApiKeysRevoke(s, []uuid.UUID{keys[1].ApiKeyId}))(t)
+	if _, err := store.UserApiKeyByToken(s, tokens[1]); !errors.Is(err, ErrApiKeyNotFound) {
+		t.Fatalf("revoked key: %v", err)
+	}
+}
+
+func TestRoles(t *testing.T) {
+	s := accessSession(t)
+	store := PostgresAccess{}
+	given := uuid.New()
+	roles := noErr(store.RolesCreate(s, []RoleCreate{
+		{Name: "operator", Description: "runs work orders"},
+		{Id: given, Name: "viewer"},
+	}))(t)
+	if len(roles) != 2 || roles[0].Name != "operator" || roles[0].Description != "runs work orders" || !roles[0].Active ||
+		roles[1].Id != given || roles[1].Description != "give a short description" {
+		t.Fatalf("created %+v", roles)
+	}
+	if _, err := store.RolesCreate(s, []RoleCreate{{Name: "admin"}}); !errors.Is(err, ErrRoleNameTaken) {
+		t.Fatalf("duplicate name: %v", err)
+	}
+}
+
+func TestRolesUpdate(t *testing.T) {
+	s := accessSession(t)
+	store := PostgresAccess{}
+	roles := noErr(store.RolesCreate(s, []RoleCreate{{Name: "operator"}, {Name: "viewer"}}))(t)
+	updated := noErr(store.RolesUpdate(s, []RoleUpdate{
+		{Id: roles[0].Id, Name: omit.From("lead"), NewUserDefault: omit.From(true)},
+		{Id: uuid.New(), Name: omit.From("missing")},
+	}))(t)
+	if len(updated) != 1 || updated[0].Name != "lead" || !updated[0].NewUserDefault || updated[0].Description != roles[0].Description {
+		t.Fatalf("updated %+v", updated)
+	}
+	if _, err := store.RolesUpdate(s, []RoleUpdate{{Id: roles[1].Id, Name: omit.From("lead")}}); !errors.Is(err, ErrRoleNameTaken) {
+		t.Fatalf("rename to a taken name: %v", err)
+	}
+}
+
+func TestRolesActiveAndGet(t *testing.T) {
+	s := accessSession(t)
+	store := PostgresAccess{}
+	roles := noErr(store.RolesCreate(s, []RoleCreate{{Name: "operator"}, {Name: "viewer"}}))(t)
+	if _, err := store.RolesUpdate(s, []RoleUpdate{{Id: roles[0].Id}, {Id: roles[0].Id}}); err == nil {
+		t.Fatal("a role updated twice in one call")
+	}
+	noErr(store.RolesActive(s, []uuid.UUID{roles[0].Id, roles[0].Id}, false))(t)
+	got := noErr(store.RolesGet(s, []uuid.UUID{roles[0].Id, roles[1].Id}))(t)
+	slices.SortFunc(got, func(a, b Role) int { return len(b.Name) - len(a.Name) })
+	if len(got) != 2 || got[0].Active || !got[1].Active {
+		t.Fatalf("got %+v", got)
+	}
+	all := noErr(store.RolesAll(s))(t)
+	if len(all) != 3 || !slices.ContainsFunc(all, func(r Role) bool { return r.Name == "admin" }) {
+		t.Fatalf("all %+v", all)
+	}
+}
+
+func TestRolesLinkPermissions(t *testing.T) {
+	s := accessSession(t)
+	store := PostgresAccess{}
+	if err := store.PermissionsEnsure(s, []string{"PARTS", "ADMIN_ONLY", "PARTS"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PermissionsEnsure(s, []string{"PARTS", "INVENTORY"}); err != nil {
+		t.Fatal(err)
+	}
+	permissions := noErr(store.PermissionsAll(s))(t)
+	names := make([]string, len(permissions))
+	for i, p := range permissions {
+		names[i] = p.Name
+	}
+	if fmt.Sprint(names) != "[ADMIN_ONLY INVENTORY PARTS]" {
+		t.Fatalf("permissions %v", names)
+	}
+
+	roles := noErr(store.RolesCreate(s, []RoleCreate{{Name: "operator"}, {Name: "viewer"}}))(t)
+	ids := []uuid.UUID{roles[0].Id, roles[1].Id}
+	if n := noErr(store.RolesLinkPermissions(s, ids, []string{"PARTS", "INVENTORY", "UNKNOWN"}, true))(t); n != 4 {
+		t.Fatalf("linked %d", n)
+	}
+	if n := noErr(store.RolesLinkPermissions(s, ids, []string{"PARTS"}, true))(t); n != 0 {
+		t.Fatalf("linked again %d", n)
+	}
+	if n := noErr(store.RolesLinkPermissions(s, ids[1:], []string{"PARTS"}, false))(t); n != 1 {
+		t.Fatalf("unlinked %d", n)
+	}
+	held := noErr(store.RolePermissions(s, ids))(t)
+	got := []string{}
+	for _, rp := range held {
+		got = append(got, fmt.Sprintf("%s:%s", map[uuid.UUID]string{ids[0]: "operator", ids[1]: "viewer"}[rp.RoleId], rp.PermissionName))
+	}
+	slices.Sort(got)
+	if fmt.Sprint(got) != "[operator:INVENTORY operator:PARTS viewer:INVENTORY]" {
+		t.Fatalf("role permissions %v", got)
+	}
+}
+
+func TestUserHasPermission(t *testing.T) {
+	s := accessSession(t)
+	store := PostgresAccess{}
+	if err := store.PermissionsEnsure(s, []string{"PARTS", "INVENTORY"}); err != nil {
+		t.Fatal(err)
+	}
+	roles := noErr(store.RolesCreate(s, []RoleCreate{{Name: "operator"}, {Name: "stocker"}}))(t)
+	noErr(store.RolesLinkPermissions(s, []uuid.UUID{roles[0].Id}, []string{"PARTS"}, true))(t)
+	noErr(store.RolesLinkPermissions(s, []uuid.UUID{roles[1].Id}, []string{"INVENTORY", "PARTS"}, true))(t)
+	user := addUser(t, s, "op@example.com")
+	s.exec(t, "insert into user_roles(user_id, role_id) values ($1, $2), ($1, $3)", user, roles[0].Id, roles[1].Id)
+
+	has := func(permission string) bool { return noErr(store.UserHasPermission(s, user, permission))(t) }
+	if !has("PARTS") || !has("INVENTORY") || has("ADMIN_ONLY") {
+		t.Fatal("holds the wrong permissions")
+	}
+	if got := noErr(store.UserPermissions(s, user))(t); fmt.Sprint(got) != "[INVENTORY PARTS]" {
+		t.Fatalf("permissions %v, want each once", got)
+	}
+
+	// an inactive role grants nothing, though another active one still grants what they share
+	noErr(store.RolesActive(s, []uuid.UUID{roles[1].Id}, false))(t)
+	if !has("PARTS") || has("INVENTORY") {
+		t.Fatal("an inactive role still grants")
+	}
+
+	// an inactive user holds nothing, except to a query that doesn't join users
+	s.exec(t, "update users set active = false where id = $1", user)
+	if has("PARTS") || len(noErr(store.UserPermissions(s, user))(t)) != 0 {
+		t.Fatal("an inactive user still holds permissions")
+	}
+	holders := noErr(psql.Scan[struct {
+		UserId uuid.UUID `db:"user_id"`
+	}](s, HeldPermissionsFrom(psql.Select(psql.QI("x_ur", "user_id")), "x_", false).
+		Where(psql.QI("x_p", "name").EQ(psql.Arg("PARTS")))))(t)
+	if len(holders) != 1 || holders[0].UserId != user {
+		t.Fatalf("holders %+v", holders)
+	}
+}
+
+// a token is its prefix and 32 random bytes, different each time
+func TestNewApiKeyToken(t *testing.T) {
+	a, b := noErr(NewApiKeyToken("p_"))(t), noErr(NewApiKeyToken("p_"))(t)
+	if a == b || len(a) != len("p_")+43 || a[:2] != "p_" {
+		t.Fatalf("tokens %q %q", a, b)
+	}
+}
