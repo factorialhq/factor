@@ -69,7 +69,6 @@ These only delegate to this package, so the app's call sites didn't change when 
   - `ApiWriteMiddleware` → `Writes.JSONWrite`
 - Aliases in `h_utils.go`: the handler func types and outputs (`ReadHandlerFunc`, `WriteHandlerOutput`, `PatchElements`,
   ...) instantiated with `constants.Session`, and `WriteHtml` / `WriteJSON`.
-- `validPostLoginRedirect = web.LocalRedirect` in `h_login.go`.
 - The `Std*` funcs in `h_std_handlers.go` (`StdCreate`, `StdApiGet`, `StdGetWithViewer`, ...), each one call to its
   `web.Std*` with `constants.Session` and `std`; `assertDataErr = web.AssertDataErr` there, `RenderApiStdWrite` in
   `h_utils.go`. Generated `registers.go` mounts them as `handlers.Std*`. The collection, picker and bulk picker handlers
