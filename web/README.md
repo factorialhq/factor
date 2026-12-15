@@ -16,10 +16,17 @@ nothing about this app's sessions, permissions, pages or routes; those come in a
   only the element its refresh scope names, through the app's router in-process; then the handler's patches and the nav
   counts. Also `LocalPath` / `LocalRedirect` (safe same-origin targets) and `SkipRefreshHeader`.
 - `headers.go`: `Headers`, the names of the request headers a write can carry, and `DefaultHeaderPrefix`.
+- `std.go`: the standard handlers over a data function. Pages: `StdAll`, `StdGetStatic`, `StdGetStaticData`, `StdGet`
+  (the record the route's `{id}` names), each taking `Std[S]` and wrapped in its `Shell`. Browser writes: `StdCreate`,
+  `StdUnstableUpdate`, `StdUpdate`, `StdDelete`, refreshing unless nothing changed. API: `StdApiGet`, `StdApiQuery`,
+  `StdApiSessionGet`, and the writes `StdApiCreate`, `StdApiUnstableUpdate`, `StdApiUpdate`, `StdApiDelete`, answering
+  `RowsChanged` (`RenderApiStdWrite`) and refusing unknown keys (`DecodeApiWrite`). `AssertDataErr` panics with a data
+  function's error: permission and validation errors as is, anything else as internal.
 
 ## Hooks
 The app fills these in on `Reads` and `Writes` (see `reads()` and `writes()` in
-`internal/handlers/h_middleware.go`, with the hooks built in `internal/handlers/h_web_hooks.go`):
+`internal/handlers/h_middleware.go`, with the hooks built in `internal/handlers/h_web_hooks.go`), and on `Std` (`std` in
+`internal/handlers/h_std_handlers.go`):
 
 | Hook | On | Does |
 | --- | --- | --- |
@@ -32,9 +39,12 @@ The app fills these in on `Reads` and `Writes` (see `reads()` and `writes()` in
 | `Refresh` | Writes | the `Refresher`: its `Headers`, the `Router` it renders through, and `NeverRefresh` for pages that mustn't be refreshed |
 | `NavCounts` | Writes | the nav counts patch once a write has committed; nil sends none |
 | `Refusal` | Writes | the message a write hook refused an error with, answered as a 400 |
+| `Shell` | Std | wraps a standard page's content in the app's page shell, given its `Page`: title, live, and whether it needs the viewer's permissions |
+| `PathParam` | Std | reads a path parameter of the request's route (`chi.URLParam`), for the `{id}` of `StdGet` and `StdApiGet` |
 
 In this app the error page, the error toast and the page refresh all come through these hooks (`webHooks` in
-`h_web_hooks.go`), so the package renders no app UI itself.
+`h_web_hooks.go`), and the page shell through `Std.Shell` (`stdPageShell`, which calls `WithMenu`), so the package
+renders no app UI itself.
 
 ## Header prefix
 Every write header is a prefix and a fixed name (`refresh-scope-id`, `dry-run`, `success-redirect`, `keep-input`, ...).
@@ -60,6 +70,10 @@ These only delegate to this package, so the app's call sites didn't change when 
 - Aliases in `h_utils.go`: the handler func types and outputs (`ReadHandlerFunc`, `WriteHandlerOutput`, `PatchElements`,
   ...) instantiated with `constants.Session`, and `WriteHtml` / `WriteJSON`.
 - `validPostLoginRedirect = web.LocalRedirect` in `h_login.go`.
+- The `Std*` funcs in `h_std_handlers.go` (`StdCreate`, `StdApiGet`, `StdGetWithViewer`, ...), each one call to its
+  `web.Std*` with `constants.Session` and `std`; `assertDataErr = web.AssertDataErr` there, `RenderApiStdWrite` in
+  `h_utils.go`. Generated `registers.go` mounts them as `handlers.Std*`. The collection, picker and bulk picker handlers
+  there are the app's own.
 - Outside handlers: `constants.RequestContext = web.RequestContext[Session]` and `constants.HeaderNames`.
 
 `WebsocketMiddleware`, `WriteErrorResponse`, `RouteErrorHandler` and `Recoverer` are the app's own, not wrappers.

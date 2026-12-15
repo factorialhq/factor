@@ -68,8 +68,8 @@ type Route struct {
 	// QueryState makes the action take a query too, and send it beside the request's fields as "query": for a write
 	// whose answer re-renders a list as the page shows it. The request must be a struct, and Config.QueryType set.
 	QueryState bool
-	// Handler, when set, is the Go expression Registers mounts for the route, like app.Read(handlers.Task)
-	Handler string
+	// Mount, when set, is the handler Registers mounts for the route, inside its middleware
+	Mount *Mount
 	// Doc, when set, puts the route in the OpenAPI spec
 	Doc *Doc
 }
@@ -126,8 +126,9 @@ type Config struct {
 }
 
 /*
-Registers is the function mounting the routes' handlers. Each route with a Handler becomes
-Router.Method(path, Handler), with the method title-cased (r.Get, r.Post...), as chi's router takes them.
+Registers is the function mounting the routes' handlers. Each route with a Mount becomes
+Router.Method(path, handler), with the method title-cased (r.Get, r.Post...), as chi's router takes them, and the
+handler written from the Mount with the names below.
 */
 type Registers struct {
 	Package Package
@@ -135,8 +136,35 @@ type Registers struct {
 	Func, Params string
 	// Router is the parameter routes are mounted on, e.g. "r"
 	Router string
-	// Imports are the packages Params and the handlers name, all imported: list only those they use
+	// App is the parameter whose methods are the middlewares, e.g. "app"
+	App string
+	// Middleware is the method of App wrapping each kind of route, by the kind a Mount names, e.g. "READ":
+	// "ReadMiddleware"
+	Middleware map[string]string
+	// Handlers and Data are the names of the packages a Mount's handler and data function are in, e.g. "handlers"
+	// and "data"
+	Handlers, Data string
+	// Permission goes before a Mount's permission, e.g. "enums.P_" makes WRITE enums.P_WRITE
+	Permission string
+	// Imports are the packages Params, the handlers, data functions and permissions name, all imported: list only
+	// those they use
 	Imports []Package
+}
+
+/*
+Mount is a route's handler inside its middleware: App.Middleware(Permission, Handlers.Handler(Data.DataFunc)) with
+Registers' names, leaving out the permission and data function when unset. E.g. app.WriteMiddleware(enums.P_WRITE,
+handlers.StdCreate(data.TasksCreate)).
+*/
+type Mount struct {
+	// Middleware is the route's kind, a key of Registers.Middleware
+	Middleware string
+	// Permission, when set, is the middleware's first argument, after Registers.Permission
+	Permission string
+	// Handler is the handler's name in Registers.Handlers: a handler, or with DataFunc a function making one
+	Handler string
+	// DataFunc, when set, is the function in Registers.Data that Handler wraps
+	DataFunc string
 }
 
 // Files are the generated sources, and the OpenAPI spec as JSON. Registers, OpenAPI and GoAPIClient are nil when not
@@ -160,7 +188,7 @@ func Generate(cfg Config, routes []Route) (files Files, err error) {
 	}
 	mounted := map[string]bool{}
 	for _, r := range routes {
-		if r.Handler == "" && r.Doc == nil {
+		if r.Mount == nil && r.Doc == nil {
 			continue
 		}
 		// the router and the spec would keep only one of them; chi matches a param whatever its name

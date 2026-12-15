@@ -23,9 +23,13 @@ func config() Config {
 		Registers: &Registers{
 			Package: Package{Path: fixture + "registers"},
 			Func:    "Register", Params: "r *chi.Mux, app handlers.App", Router: "r",
+			App: "app", Middleware: map[string]string{"read": "Read", "write": "Write"},
+			Handlers: "handlers", Data: "data", Permission: "perms.P_",
 			Imports: []Package{
 				{Path: "github.com/go-chi/chi/v5"},
 				{Path: "example.com/app/handlers"},
+				{Path: "example.com/app/data"},
+				{Path: "example.com/app/perms"},
 			},
 		},
 		QueryType:  reflect.TypeFor[model.Query](),
@@ -35,9 +39,12 @@ func config() Config {
 
 func fixtureRoutes() []Route {
 	return []Route{
-		{Path: "/tasks", Method: GET, Handler: "app.Read(handlers.Tasks)"},
-		{Path: "/tasks/{id}/assign", Method: PATCH, Request: reflect.TypeFor[model.TaskAssignInput](), Handler: "app.Write(handlers.Assign)"},
-		{Path: "/tasks/move", Method: PATCH, Request: reflect.TypeFor[[]model.TaskMoveInput]()},
+		{Path: "/tasks", Method: GET, Mount: &Mount{Middleware: "read", Handler: "Tasks"}},
+		{Path: "/tasks/{id}/assign", Method: PATCH, Request: reflect.TypeFor[model.TaskAssignInput](), Mount: &Mount{Middleware: "write", Handler: "Assign"}},
+		{
+			Path: "/tasks/move", Method: PATCH, Request: reflect.TypeFor[[]model.TaskMoveInput](),
+			Mount: &Mount{Middleware: "write", Permission: "TASKS", Handler: "StdUpdate", DataFunc: "TasksMove"},
+		},
 		// a payload helper alone
 		{Request: reflect.TypeFor[model.Query]()},
 		{
@@ -218,7 +225,7 @@ func TestGenerateRegisters(t *testing.T) {
 		"package registers",
 		`"example.com/app/handlers"`,
 		`"github.com/go-chi/chi/v5"`,
-		"func Register(r *chi.Mux, app handlers.App) {\n\tr.Get(\"/tasks\", app.Read(handlers.Tasks))\n\tr.Patch(\"/tasks/{id}/assign\", app.Write(handlers.Assign))\n}",
+		"func Register(r *chi.Mux, app handlers.App) {\n\tr.Get(\"/tasks\", app.Read(handlers.Tasks))\n\tr.Patch(\"/tasks/{id}/assign\", app.Write(handlers.Assign))\n\tr.Patch(\"/tasks/move\", app.Write(perms.P_TASKS, handlers.StdUpdate(data.TasksMove)))\n}",
 	)
 	requireMissing(t, files.Registers, "chi \"")
 
@@ -253,9 +260,12 @@ func TestGenerateRefuses(t *testing.T) {
 			{Path: "/a", Method: POST, Request: reflect.TypeFor[model.NoTag]()},
 		}, "has no json tag"},
 		"one route twice": {config(), []Route{
-			{Path: "/a/{id}", Method: POST, Handler: "app.A"},
-			{Path: "/a/{x}", Method: POST, Handler: "app.B"},
+			{Path: "/a/{id}", Method: POST, Mount: &Mount{Middleware: "write", Handler: "A"}},
+			{Path: "/a/{x}", Method: POST, Mount: &Mount{Middleware: "write", Handler: "B"}},
 		}, "two routes are POST /a/{}"},
+		"a mount of an unknown kind": {config(), []Route{
+			{Path: "/a", Method: POST, Mount: &Mount{Middleware: "delete", Handler: "A"}},
+		}, `no middleware for the kind "delete"`},
 		"two paths one name": {config(), []Route{{Path: "/a-b"}, {Path: "/a/b"}}, "both named AB"},
 		"T and []T": {config(), []Route{
 			{Path: "/a", Method: POST, Request: reflect.TypeFor[model.TaskCreate]()},
