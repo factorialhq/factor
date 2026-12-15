@@ -3,6 +3,7 @@ package auth
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -240,6 +241,10 @@ func (Postgres) LoginSessionCreate(session psql.Session, key string, email strin
 	if timeout <= 0 {
 		return User{}, fmt.Errorf("auth: a login session needs a positive timeout, got %s", timeout)
 	}
+	// an empty key would log in every request that carries no cookie
+	if key == "" {
+		return User{}, errors.New("auth: a login session needs a key")
+	}
 	created, err := psql.Scan[struct {
 		UserId uuid.UUID `db:"user_id"`
 	}](session, psql.Insert(loginSessionsTable, "session_key", "user_id", "expires_at").
@@ -271,6 +276,9 @@ func (Postgres) LoginSessionCreate(session psql.Session, key string, email strin
 }
 
 func (Postgres) LoginSessionUser(session psql.Session, key string) (User, error) {
+	if key == "" {
+		return User{}, ErrLoginSessionNotFound
+	}
 	users, err := psql.Scan[User](session, psql.Select(userColumns("u")...).
 		From(psql.Raw(loginSessionsTable)).As("ls").
 		Join(psql.Raw(usersTable)).As("u").On(psql.QI("u", "id").EQ(psql.QI("ls", "user_id"))).
@@ -288,6 +296,8 @@ func (Postgres) LoginSessionsRefresh(session psql.Session, keys []string, limits
 	if limits.Timeout > 0 && limits.Max <= 0 {
 		return nil, fmt.Errorf("auth: refreshing login sessions needs a positive max, got %s", limits.Max)
 	}
+	// an empty key is never a session's, as in LoginSessionUser, even one stored before sessions refused it
+	keys = slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return key == "" })
 	if len(keys) == 0 {
 		return []string{}, nil
 	}

@@ -327,3 +327,23 @@ func TestNewApiKeyToken(t *testing.T) {
 		t.Fatalf("tokens %q %q", a, b)
 	}
 }
+
+// an empty token would be a key every empty bearer holds
+func TestApiKeysRefuseEmptyTokens(t *testing.T) {
+	s := accessSession(t)
+	store := PostgresAccess{}
+	if _, err := store.OrgApiKeysCreate(s, []OrgApiKeyCreate{{Token: "", Description: "empty"}}); err == nil {
+		t.Fatal("want an ORG key without a token refused")
+	}
+	if _, err := store.UserApiKeyByToken(s, ""); !errors.Is(err, ErrApiKeyNotFound) {
+		t.Fatalf("want an empty token not found, got %v", err)
+	}
+
+	// one stored before keys refused it matches no empty bearer
+	if _, err := s.tx.Exec(s.ctx, "insert into api_keys(key_hash, key_type, description) values ($1, $2, 'empty')", ApiKeyHash(""), ApiKeyTypeOrg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := orgKeyByToken(s, ""); !errors.Is(err, ErrApiKeyNotFound) {
+		t.Fatalf("want a stored empty token not found, got %v", err)
+	}
+}

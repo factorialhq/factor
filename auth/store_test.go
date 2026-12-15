@@ -304,3 +304,27 @@ func TestLoginSessionsRefresh(t *testing.T) {
 		t.Fatal("want a refresh without a max refused")
 	}
 }
+
+// an empty key would log in every request without a cookie
+func TestLoginSessionsRefuseEmptyKeys(t *testing.T) {
+	t.Parallel()
+	s, store := session(t), Postgres{}
+	must(store.UsersCreate(s, []UserCreate{{Email: "empty@example.com", Name: "Empty"}}))(t)
+	if _, err := store.LoginSessionCreate(s, "", "empty@example.com", time.Hour); err == nil {
+		t.Fatal("want a session without a key refused")
+	}
+	if _, err := store.LoginSessionUser(s, ""); !errors.Is(err, ErrLoginSessionNotFound) {
+		t.Fatalf("want an empty key not found, got %v", err)
+	}
+
+	// one stored before sessions refused it never logs in or stays logged in
+	if _, err := s.tx.Exec(s.ctx, "insert into login_sessions(session_key, user_id, expires_at) select '', id, now() + interval '1 hour' from users where email = 'empty@example.com'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LoginSessionUser(s, ""); !errors.Is(err, ErrLoginSessionNotFound) {
+		t.Fatalf("want a stored empty key not found, got %v", err)
+	}
+	if kept := must(store.LoginSessionsRefresh(s, []string{""}, SessionLimits{}))(t); len(kept) != 0 {
+		t.Fatalf("want a stored empty key not refreshed, got %v", kept)
+	}
+}

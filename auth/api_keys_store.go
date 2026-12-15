@@ -4,6 +4,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
+	"fmt"
 
 	"github.com/factorialhq/factor/psql"
 
@@ -49,6 +51,10 @@ func apiKeyValid(alias string) []psql.Expr {
 // ApiKeyMatches is whether api_keys alias is the valid key of keyType that token is, as filters, so the app can find the
 // owner of an ORG key in the same statement. The one way an ORG key authenticates.
 func ApiKeyMatches(alias, token, keyType string) []psql.Expr {
+	// an empty token matches no key, even one stored before keys refused it
+	if token == "" {
+		return []psql.Expr{psql.Raw("false")}
+	}
 	return append(apiKeyValid(alias),
 		psql.QI(alias, "key_hash").EQ(psql.Arg(ApiKeyHash(token))),
 		psql.QI(alias, "key_type").EQ(psql.Arg(keyType)),
@@ -73,6 +79,10 @@ func userApiKeysFrom() psql.JoinClause {
 func insertApiKeys(session psql.Session, keyType string, ids []uuid.UUID, tokens []string, descriptions []string) ([]ApiKey, error) {
 	rows := make([]psql.Expr, len(ids))
 	for i := range ids {
+		// the hash of an empty token would authenticate an empty bearer
+		if tokens[i] == "" {
+			return nil, errors.New("auth: an API key needs a token")
+		}
 		rows[i] = psql.Tuple(psql.Arg(ids[i]), psql.Arg(ApiKeyHash(tokens[i])), psql.Arg(keyType), psql.Arg(descriptions[i]))
 	}
 	created, err := psql.Scan[ApiKey](session, psql.Insert("api_keys as a", "id", "key_hash", "key_type", "description").
@@ -181,6 +191,9 @@ func (PostgresAccess) ApiKeysRevoke(session psql.Session, ids []uuid.UUID) (int6
 }
 
 func (PostgresAccess) UserApiKeyByToken(session psql.Session, token string) (UserApiKeyHolder, error) {
+	if token == "" {
+		return UserApiKeyHolder{}, ErrApiKeyNotFound
+	}
 	holders, err := psql.Scan[UserApiKeyHolder](session, psql.Select(
 		psql.QI("u", "id").As("user_id"),
 		psql.QI("u", "time_zone"),
@@ -194,6 +207,10 @@ func (PostgresAccess) UserApiKeyByToken(session psql.Session, token string) (Use
 	}
 	if len(holders) == 0 {
 		return UserApiKeyHolder{}, ErrApiKeyNotFound
+	}
+	// an app that scopes key_hash's uniqueness can hold one token twice: neither key is the one meant
+	if len(holders) > 1 {
+		return UserApiKeyHolder{}, fmt.Errorf("auth: %d API keys share one token", len(holders))
 	}
 	return holders[0], nil
 }
