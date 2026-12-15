@@ -11,7 +11,9 @@ render entry point (Collection) and the requests that re-run its query (CRunQuer
 list (KItems), a grid of cards (KGallery) or a table (KGoldenTable), with features (KContentFeature) for pagination,
 infinite scroll, selection and reordering. Its filter controls (CollectionFilters) and their editor panes
 (CollectionFilterEditorNode, CollectionFilterEditorField) are generic over the app's node, relationship, field type and
-operator names, and take the app's requests and schema lookups as CFilterHooks.
+operator names, and take the app's requests and schema lookups as CFilterHooks. On top of the core are the collection
+pickers (CollectionPicker, StdCollectionPickerControls, PickerDropdownContentCollection, PickerFilterToggle), the search
+bar (CQuerySearchBar) and CSV import (CImportCSV, ImportModal).
 
 The core is generic over the app's own types, which this package can't name:
   - Q is its query, which Engine makes pkg/query's (Query), and F its filter

@@ -155,6 +155,15 @@ func DisabledReasonTooltip(trigger Node, show_expr string, reason Node, wrapperC
 	)
 }
 
+// UnavailableActionBtn is an action the viewer can't use: shown, disabled, and saying why on hover, rather than
+// hidden or failing after the click.
+func UnavailableActionBtn(class string, reason string, content ...Node) Node {
+	return DisabledReasonTooltip(Button(append([]Node{
+		Type("button"), Disabled(),
+		Class(class + " inline-flex items-center gap-2 disabled:cursor-not-allowed disabled:opacity-40"),
+	}, content...)...), "", Text(reason))
+}
+
 func userAvatar(email string, name string, cursorClass string) Node {
 	tooltip := name
 	if tooltip == "" {

@@ -33,35 +33,58 @@ type Query[N, R query.Name, O query.Operator] interface {
 // App is the app's side of its collections: how one reads the app's types. Make it once with NewApp and hand it to
 // CollectionCtx_New.
 type App[Q, F, QS, FS, N, H any] struct {
-	querySignals   func(prefix string) QuerySignals[Q, F, QS, FS]
-	queryNode      func(q Q) (N, bool)
-	search         func(q Q) string
-	withFilterList func(q Q) Q
-	newFilter      func() F
-	filterHooks    func() H
+	querySignals      func(prefix string) QuerySignals[Q, F, QS, FS]
+	queryNode         func(q Q) (N, bool)
+	searchPlaceholder func(node N) string
+	search            func(q Q) string
+	pagination        func(q Q) pagination.Request
+	filterIds         func(q Q) []string
+	withFilterList    func(q Q) Q
+	withPagination    func(q Q, page pagination.Request) Q
+	newFilter         func() F
+	filterId          func(f F) string
+	filterHooks       func() H
 }
 
 /*
 NewApp is the app's side of its collections:
   - querySignals is QuerySignals_New with the app's signal types
   - queryNode is the query node a root node name names, ok false for none
+  - searchPlaceholder is a query node's search bar placeholder, blank for the default
   - withFilterList is q with its filters a list rather than null, so the client can add to them
+  - withPagination is q asking for page, e.g. a picker's first page of its own size
   - newFilter is the blank filter the filter editor starts from
+  - filterId is a filter's id, the one the client matches filters by
   - filterHooks is the filter UI's app behavior, which every collection carries
 */
 func NewApp[Q Query[NN, R, O], F, QS, FS, N, H any, NN, R query.Name, O query.Operator](
 	querySignals func(prefix string) QuerySignals[Q, F, QS, FS],
 	queryNode func(root NN) (N, bool),
+	searchPlaceholder func(node N) string,
 	withFilterList func(q Q) Q,
+	withPagination func(q Q, page pagination.Request) Q,
 	newFilter func() F,
+	filterId func(f F) string,
 	filterHooks func() H,
 ) App[Q, F, QS, FS, N, H] {
 	return App[Q, F, QS, FS, N, H]{
-		querySignals:   querySignals,
-		queryNode:      func(q Q) (N, bool) { return queryNode(q.Engine().RootNodeName) },
-		search:         func(q Q) string { return q.Engine().Search },
+		querySignals:      querySignals,
+		queryNode:         func(q Q) (N, bool) { return queryNode(q.Engine().RootNodeName) },
+		searchPlaceholder: searchPlaceholder,
+		search:            func(q Q) string { return q.Engine().Search },
+		pagination:        func(q Q) pagination.Request { return q.Engine().Pagination },
+		filterIds: func(q Q) []string {
+			filters := q.Engine().Filters
+			ids := make([]string, len(filters))
+			for i, filter := range filters {
+				ids[i] = filter.Id
+			}
+			return ids
+		},
 		withFilterList: withFilterList,
+		withPagination: withPagination,
 		newFilter:      newFilter,
+		filterId:       filterId,
 		filterHooks:    filterHooks,
 	}
 }
