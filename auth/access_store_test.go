@@ -193,12 +193,15 @@ func TestRoles(t *testing.T) {
 	store := PostgresAccess{}
 	given := uuid.New()
 	roles := noErr(store.RolesCreate(s, []RoleCreate{
-		{Name: "operator", Description: "runs work orders"},
+		{Name: "operator", Description: omit.From("runs work orders")},
 		{Id: given, Name: "viewer"},
 	}))(t)
 	if len(roles) != 2 || roles[0].Name != "operator" || roles[0].Description != "runs work orders" || !roles[0].Active ||
 		roles[1].Id != given || roles[1].Description != "give a short description" {
 		t.Fatalf("created %+v", roles)
+	}
+	if blank := noErr(store.RolesCreate(s, []RoleCreate{{Name: "blank", Description: omit.From("")}}))(t); blank[0].Description != "" {
+		t.Fatalf("set empty description %q", blank[0].Description)
 	}
 	if _, err := store.RolesCreate(s, []RoleCreate{{Name: "admin"}}); !errors.Is(err, ErrRoleNameTaken) {
 		t.Fatalf("duplicate name: %v", err)
@@ -280,6 +283,90 @@ func TestRolesLinkPermissions(t *testing.T) {
 	}
 }
 
+// heldBy is the role's permission names, sorted
+func heldBy(t *testing.T, s accessTx, role uuid.UUID) []string {
+	t.Helper()
+	names := []string{}
+	for _, rp := range noErr(PostgresAccess{}.RolePermissions(s, []uuid.UUID{role}))(t) {
+		names = append(names, rp.PermissionName)
+	}
+	return names
+}
+
+func TestSeedPermissions(t *testing.T) {
+	s := accessSession(t)
+	store := PostgresAccess{}
+	other := noErr(store.RolesCreate(s, []RoleCreate{{Name: "operator"}}))(t)[0]
+	all := noErr(store.RolesAll(s))(t)
+	adminId := all[slices.IndexFunc(all, func(r Role) bool { return r.Name == "admin" })].Id
+	for range 2 {
+		if err := store.SeedPermissions(s, []string{"PARTS", "ADMIN_ONLY"}, "admin"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := heldBy(t, s, adminId); fmt.Sprint(got) != "[ADMIN_ONLY PARTS]" {
+		t.Fatalf("admin holds %v", got)
+	}
+	// a permission the app adds later reaches the role too, and no other role gets any
+	if err := store.SeedPermissions(s, []string{"PARTS", "ADMIN_ONLY", "INVENTORY"}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if got := heldBy(t, s, adminId); fmt.Sprint(got) != "[ADMIN_ONLY INVENTORY PARTS]" {
+		t.Fatalf("admin holds %v", got)
+	}
+	if got := heldBy(t, s, other.Id); len(got) != 0 {
+		t.Fatalf("operator holds %v", got)
+	}
+	if err := store.SeedPermissions(s, []string{"PARTS"}, "missing"); err == nil {
+		t.Fatal("seeded a role that doesn't exist")
+	}
+}
+
+func TestUserRoles(t *testing.T) {
+	s := accessSession(t)
+	store := PostgresAccess{}
+	roles := noErr(store.RolesCreate(s, []RoleCreate{{Name: "operator"}, {Name: "viewer"}}))(t)
+	alice, bob := addUser(t, s, "alice@example.com"), addUser(t, s, "bob@example.com")
+	links := func() string {
+		rows := noErr(psql.Scan[struct {
+			Email string `db:"email"`
+			Name  string `db:"name"`
+		}](s, psql.Select(psql.QI("u", "email"), psql.QI("r", "name")).From(psql.Raw("user_roles")).As("ur").
+			Join(psql.Raw("users")).As("u").On(psql.QI("u", "id").EQ(psql.QI("ur", "user_id"))).
+			Join(psql.Raw("roles")).As("r").On(psql.QI("r", "id").EQ(psql.QI("ur", "role_id"))).
+			OrderBy(psql.Order{Expr: psql.QI("u", "email")}, psql.Order{Expr: psql.QI("r", "name")})))(t)
+		got := []string{}
+		for _, row := range rows {
+			got = append(got, row.Email[:len(row.Email)-len("@example.com")]+":"+row.Name)
+		}
+		return fmt.Sprint(got)
+	}
+
+	if n := noErr(store.UserRolesAdd(s, []uuid.UUID{alice, bob}, []uuid.UUID{roles[0].Id, roles[1].Id}))(t); n != 2 {
+		t.Fatalf("added %d", n)
+	}
+	if _, err := store.UserRolesAdd(s, []uuid.UUID{alice}, []uuid.UUID{}); err == nil {
+		t.Fatal("added pairs of uneven lists")
+	}
+	if links() != "[alice:operator bob:viewer]" {
+		t.Fatalf("links %s", links())
+	}
+
+	both := []uuid.UUID{roles[0].Id, roles[1].Id}
+	if n := noErr(store.UserRolesLink(s, []uuid.UUID{alice, bob}, both, true))(t); n != 2 {
+		t.Fatalf("linked %d, want the 2 missing pairs", n)
+	}
+	if n := noErr(store.UserRolesLink(s, []uuid.UUID{bob}, nil, true))(t); n != 0 {
+		t.Fatalf("linked no roles %d", n)
+	}
+	if n := noErr(store.UserRolesLink(s, []uuid.UUID{bob}, both[:1], false))(t); n != 1 {
+		t.Fatalf("unlinked %d", n)
+	}
+	if links() != "[alice:operator alice:viewer bob:viewer]" {
+		t.Fatalf("links %s", links())
+	}
+}
+
 func TestUserHasPermission(t *testing.T) {
 	s := accessSession(t)
 	store := PostgresAccess{}
@@ -290,7 +377,7 @@ func TestUserHasPermission(t *testing.T) {
 	noErr(store.RolesLinkPermissions(s, []uuid.UUID{roles[0].Id}, []string{"PARTS"}, true))(t)
 	noErr(store.RolesLinkPermissions(s, []uuid.UUID{roles[1].Id}, []string{"INVENTORY", "PARTS"}, true))(t)
 	user := addUser(t, s, "op@example.com")
-	s.exec(t, "insert into user_roles(user_id, role_id) values ($1, $2), ($1, $3)", user, roles[0].Id, roles[1].Id)
+	noErr(store.UserRolesLink(s, []uuid.UUID{user}, []uuid.UUID{roles[0].Id, roles[1].Id}, true))(t)
 
 	has := func(permission string) bool { return noErr(store.UserHasPermission(s, user, permission))(t) }
 	if !has("PARTS") || !has("INVENTORY") || has("ADMIN_ONLY") {

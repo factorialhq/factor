@@ -40,11 +40,11 @@ type Role struct {
 	NewUserDefault bool `db:"new_user_default"`
 }
 
-// RoleCreate is a role to add. A zero Id is generated, an empty Description is the table's default.
+// RoleCreate is a role to add. A zero Id is generated, an unset Description is the table's default.
 type RoleCreate struct {
 	Id          uuid.UUID
 	Name        string
-	Description string
+	Description omit.Val[string]
 }
 
 // RoleUpdate changes the fields it sets on role Id and leaves the rest
@@ -114,9 +114,10 @@ type UserApiKeyHolder struct {
 }
 
 /*
-AccessStore is what roles and bearer auth need from API keys, roles and permissions. Every operation runs in the
-caller's session (its transaction) and never commits. Who may call which is the app's call: nothing here checks the
-actor, and the user_roles_view the app lists roles through stays the app's.
+AccessStore is what roles and bearer auth need from API keys, roles, role permissions, user roles and permissions,
+seeded from the list the app declares (SeedPermissions). Every operation runs in the caller's session (its transaction)
+and never commits. Who may call which is the app's call: nothing here checks the actor or keeps an admin, and the
+user_roles_view the app lists roles through stays the app's.
 */
 type AccessStore interface {
 	// OrgApiKeysCreate adds ORG keys, returned in input order. The app links each to its owner in its own table.
@@ -153,6 +154,14 @@ type AccessStore interface {
 	PermissionsAll(session psql.Session) ([]Permission, error)
 	// PermissionsEnsure adds a row for each name that has none
 	PermissionsEnsure(session psql.Session, names []string) error
+	// SeedPermissions ensures a row for each of the app's permissions and gives the role named role every permission
+	// row, so it holds whatever the app adds later. Idempotent; no role by that name is an error.
+	SeedPermissions(session psql.Session, permissions []string, role string) error
+	// UserRolesAdd gives users[i] role roles[i], pair by pair, and returns how many. A pair that exists is an error.
+	UserRolesAdd(session psql.Session, users, roles []uuid.UUID) (int64, error)
+	// UserRolesLink gives each of userIds each of roleIds, skipping pairs that exist, or takes them away, and returns
+	// how many links changed
+	UserRolesLink(session psql.Session, userIds, roleIds []uuid.UUID, linked bool) (int64, error)
 	// UserHasPermission is whether the user holds the permission (UserHoldsPermission)
 	UserHasPermission(session psql.Session, userId uuid.UUID, permission string) (bool, error)
 	// UserPermissions is the names of the permissions the user holds (HeldPermissionsFrom, active users), by name
@@ -236,8 +245,8 @@ func (PostgresAccess) RolesCreate(session psql.Session, inputs []RoleCreate) ([]
 		if input.Id != uuid.Nil {
 			id = psql.Arg(input.Id)
 		}
-		if input.Description != "" {
-			description = psql.Arg(input.Description)
+		if d, ok := input.Description.Get(); ok {
+			description = psql.Arg(d)
 		}
 		rows[i] = psql.Tuple(id, psql.Arg(input.Name), description)
 	}
@@ -358,6 +367,63 @@ func (PostgresAccess) PermissionsEnsure(session psql.Session, names []string) er
 	}
 	_, err := psql.Exec(session, psql.Insert("permissions", "name").Values(rows...).OnConflict("name").DoNothing())
 	return err
+}
+
+func (s PostgresAccess) SeedPermissions(session psql.Session, permissions []string, role string) error {
+	if err := s.PermissionsEnsure(session, permissions); err != nil {
+		return err
+	}
+	roles, err := psql.Scan[struct {
+		Id uuid.UUID `db:"id"`
+	}](session, psql.Select(psql.QI("r", "id")).From(psql.Raw("roles")).As("r").Where(psql.QI("r", "name").EQ(psql.Arg(role))))
+	if err != nil {
+		return err
+	}
+	if len(roles) == 0 {
+		return fmt.Errorf("auth: no role named %q to seed permissions to", role)
+	}
+	_, err = psql.Exec(session, psql.Insert("role_permissions", "role_id", "permission_id").
+		Select(psql.Cast(psql.Arg(roles[0].Id), "uuid"), psql.QI("p", "id")).
+		From(psql.Raw("permissions")).As("p").
+		OnConflict("role_id", "permission_id").DoNothing())
+	return err
+}
+
+// unnestPairs selects user_id, role_id pairs users[i], roles[i], as two arrays: any count stays under Postgres'
+// parameter limit
+func unnestPairs(users, roles []uuid.UUID) psql.FromClause {
+	return psql.Select(psql.Raw("*")).From(psql.Func("unnest", psql.Cast(psql.Arg(users), "uuid[]"), psql.Cast(psql.Arg(roles), "uuid[]")))
+}
+
+func (PostgresAccess) UserRolesAdd(session psql.Session, users, roles []uuid.UUID) (int64, error) {
+	if len(users) != len(roles) {
+		return 0, fmt.Errorf("auth: %d users for %d roles", len(users), len(roles))
+	}
+	if len(users) == 0 {
+		return 0, nil
+	}
+	return psql.Exec(session, psql.Insert("user_roles", "user_id", "role_id").SelectQuery(unnestPairs(users, roles)))
+}
+
+func (PostgresAccess) UserRolesLink(session psql.Session, userIds, roleIds []uuid.UUID, linked bool) (int64, error) {
+	if len(userIds) == 0 || len(roleIds) == 0 {
+		return 0, nil
+	}
+	if !linked {
+		return psql.Exec(session, psql.Delete("user_roles").As("ur").Where(
+			psql.QI("ur", "user_id").EQ(psql.Any(psql.Arg(userIds))),
+			psql.QI("ur", "role_id").EQ(psql.Any(psql.Arg(roleIds))),
+		))
+	}
+	users := make([]uuid.UUID, 0, len(userIds)*len(roleIds))
+	roles := make([]uuid.UUID, 0, len(userIds)*len(roleIds))
+	for _, user := range userIds {
+		for _, role := range roleIds {
+			users, roles = append(users, user), append(roles, role)
+		}
+	}
+	return psql.Exec(session, psql.Insert("user_roles", "user_id", "role_id").SelectQuery(unnestPairs(users, roles).
+		OnConflict("user_id", "role_id").DoNothing()))
 }
 
 func (PostgresAccess) UserHasPermission(session psql.Session, userId uuid.UUID, permission string) (bool, error) {
