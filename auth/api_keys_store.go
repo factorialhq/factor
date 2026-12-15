@@ -20,15 +20,17 @@ func NewApiKeyToken(prefix string) (string, error) {
 	return prefix + base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// apiKeyHash is what api_keys.key_hash stores for token
-func apiKeyHash(token string) []byte {
+// ApiKeyHash is what api_keys.key_hash stores for token
+func ApiKeyHash(token string) []byte {
 	h := sha256.Sum256([]byte(token))
 	return h[:]
 }
 
 var apiKeyColumnNames = []string{"id", "key_type", "description", "created_at", "expires_at", "revoked_at"}
 
-func apiKeyColumns(alias string) []psql.Expr {
+// ApiKeyColumns selects an ApiKey's columns from api_keys alias, for an app query that joins the keys its own table
+// owns, to scan into a struct that embeds ApiKey
+func ApiKeyColumns(alias string) []psql.Expr {
 	cols := make([]psql.Expr, len(apiKeyColumnNames))
 	for i, name := range apiKeyColumnNames {
 		cols[i] = psql.QI(alias, name)
@@ -42,6 +44,15 @@ func apiKeyValid(alias string) []psql.Expr {
 		psql.QI(alias, "expires_at").GT(psql.Raw("now()")),
 		psql.Coalesce(psql.QI(alias, "revoked_at").GT(psql.Raw("now()")), psql.Raw("true")),
 	}
+}
+
+// ApiKeyMatches is whether api_keys alias is the valid key of keyType that token is, as filters, so the app can find the
+// owner of an ORG key in the same statement. The one way an ORG key authenticates.
+func ApiKeyMatches(alias, token, keyType string) []psql.Expr {
+	return append(apiKeyValid(alias),
+		psql.QI(alias, "key_hash").EQ(psql.Arg(ApiKeyHash(token))),
+		psql.QI(alias, "key_type").EQ(psql.Arg(keyType)),
+	)
 }
 
 // userApiKeysFrom selects a UserApiKey's columns from user_api_keys ua joined with api_keys a
@@ -62,10 +73,10 @@ func userApiKeysFrom() psql.JoinClause {
 func insertApiKeys(session psql.Session, keyType string, ids []uuid.UUID, tokens []string, descriptions []string) ([]ApiKey, error) {
 	rows := make([]psql.Expr, len(ids))
 	for i := range ids {
-		rows[i] = psql.Tuple(psql.Arg(ids[i]), psql.Arg(apiKeyHash(tokens[i])), psql.Arg(keyType), psql.Arg(descriptions[i]))
+		rows[i] = psql.Tuple(psql.Arg(ids[i]), psql.Arg(ApiKeyHash(tokens[i])), psql.Arg(keyType), psql.Arg(descriptions[i]))
 	}
 	created, err := psql.Scan[ApiKey](session, psql.Insert("api_keys as a", "id", "key_hash", "key_type", "description").
-		Values(rows...).Returning(apiKeyColumns("a")...))
+		Values(rows...).Returning(ApiKeyColumns("a")...))
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +118,8 @@ func (s PostgresAccess) UserApiKeysCreate(session psql.Session, inputs []UserApi
 	if len(inputs) == 0 {
 		return []UserApiKey{}, nil
 	}
-	apiKeyIds, tokens, descriptions := make([]uuid.UUID, len(inputs)), make([]string, len(inputs)), make([]string, len(inputs))
+	ids, apiKeyIds := make([]uuid.UUID, len(inputs)), make([]uuid.UUID, len(inputs))
+	tokens, descriptions := make([]string, len(inputs)), make([]string, len(inputs))
 	links := make([]psql.Expr, len(inputs))
 	for i, input := range inputs {
 		apiKeyId, err := uuid.NewV7()
@@ -118,35 +130,31 @@ func (s PostgresAccess) UserApiKeysCreate(session psql.Session, inputs []UserApi
 		if err != nil {
 			return nil, err
 		}
-		apiKeyIds[i], tokens[i], descriptions[i] = apiKeyId, input.Token, input.Description
+		ids[i], apiKeyIds[i], tokens[i], descriptions[i] = id, apiKeyId, input.Token, input.Description
 		links[i] = psql.Tuple(psql.Arg(id), psql.Arg(apiKeyId), psql.Arg(ApiKeyTypeUser), psql.Arg(input.UserId))
 	}
-	if _, err := insertApiKeys(session, ApiKeyTypeUser, apiKeyIds, tokens, descriptions); err != nil {
+	keys, err := insertApiKeys(session, ApiKeyTypeUser, apiKeyIds, tokens, descriptions)
+	if err != nil {
 		return nil, err
 	}
 	if _, err := psql.Exec(session, psql.Insert("user_api_keys", "id", "api_key_id", "api_key_type", "user_id").Values(links...)); err != nil {
 		return nil, err
 	}
-	created, err := psql.Scan[UserApiKey](session, userApiKeysFrom().Where(psql.QI("ua", "api_key_id").EQ(psql.Any(psql.Arg(apiKeyIds)))))
-	if err != nil {
-		return nil, err
+	created := make([]UserApiKey, len(inputs))
+	for i, key := range keys {
+		created[i] = UserApiKey{
+			Id: ids[i], ApiKeyId: key.Id, UserId: inputs[i].UserId, Description: key.Description,
+			CreatedAt: key.CreatedAt, ExpiresAt: key.ExpiresAt, RevokedAt: key.RevokedAt,
+		}
 	}
-	byApiKey := make(map[uuid.UUID]UserApiKey, len(created))
-	for _, key := range created {
-		byApiKey[key.ApiKeyId] = key
-	}
-	ordered := make([]UserApiKey, len(inputs))
-	for i, apiKeyId := range apiKeyIds {
-		ordered[i] = byApiKey[apiKeyId]
-	}
-	return ordered, nil
+	return created, nil
 }
 
 func (PostgresAccess) ApiKeysGet(session psql.Session, ids []uuid.UUID) ([]ApiKey, error) {
 	if len(ids) == 0 {
 		return []ApiKey{}, nil
 	}
-	return psql.Scan[ApiKey](session, psql.Select(apiKeyColumns("a")...).From(psql.Raw("api_keys")).As("a").
+	return psql.Scan[ApiKey](session, psql.Select(ApiKeyColumns("a")...).From(psql.Raw("api_keys")).As("a").
 		Where(psql.QI("a", "id").EQ(psql.Any(psql.Arg(ids)))))
 }
 
@@ -172,21 +180,6 @@ func (PostgresAccess) ApiKeysRevoke(session psql.Session, ids []uuid.UUID) (int6
 	))
 }
 
-func (PostgresAccess) OrgApiKeyByToken(session psql.Session, token string) (ApiKey, error) {
-	keys, err := psql.Scan[ApiKey](session, psql.Select(apiKeyColumns("a")...).From(psql.Raw("api_keys")).As("a").
-		Where(append(apiKeyValid("a"),
-			psql.QI("a", "key_hash").EQ(psql.Arg(apiKeyHash(token))),
-			psql.QI("a", "key_type").EQ(psql.Arg(ApiKeyTypeOrg)),
-		)...))
-	if err != nil {
-		return ApiKey{}, err
-	}
-	if len(keys) == 0 {
-		return ApiKey{}, ErrApiKeyNotFound
-	}
-	return keys[0], nil
-}
-
 func (PostgresAccess) UserApiKeyByToken(session psql.Session, token string) (UserApiKeyHolder, error) {
 	holders, err := psql.Scan[UserApiKeyHolder](session, psql.Select(
 		psql.QI("u", "id").As("user_id"),
@@ -195,11 +188,7 @@ func (PostgresAccess) UserApiKeyByToken(session psql.Session, token string) (Use
 	).From(psql.Raw("api_keys")).As("a").
 		Join(psql.Raw("user_api_keys")).As("ua").On(psql.QI("ua", "api_key_id").EQ(psql.QI("a", "id"))).
 		Join(psql.Raw("users")).As("u").On(psql.QI("u", "id").EQ(psql.QI("ua", "user_id"))).
-		Where(append(apiKeyValid("a"),
-			psql.QI("a", "key_hash").EQ(psql.Arg(apiKeyHash(token))),
-			psql.QI("a", "key_type").EQ(psql.Arg(ApiKeyTypeUser)),
-			psql.QI("u", "active"),
-		)...))
+		Where(append(ApiKeyMatches("a", token, ApiKeyTypeUser), psql.QI("u", "active"))...))
 	if err != nil {
 		return UserApiKeyHolder{}, err
 	}

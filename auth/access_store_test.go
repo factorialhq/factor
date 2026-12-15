@@ -91,6 +91,19 @@ func addUser(t *testing.T, s accessTx, email string) uuid.UUID {
 	return id
 }
 
+// orgKeyByToken is the valid ORG key token is, found as the app finds it: by ApiKeyMatches, or ErrApiKeyNotFound
+func orgKeyByToken(s accessTx, token string) (ApiKey, error) {
+	keys, err := psql.Scan[ApiKey](s, psql.Select(ApiKeyColumns("a")...).From(psql.Raw("api_keys")).As("a").
+		Where(ApiKeyMatches("a", token, ApiKeyTypeOrg)...))
+	if err != nil {
+		return ApiKey{}, err
+	}
+	if len(keys) == 0 {
+		return ApiKey{}, ErrApiKeyNotFound
+	}
+	return keys[0], nil
+}
+
 func TestOrgApiKeys(t *testing.T) {
 	s := accessSession(t)
 	store := PostgresAccess{}
@@ -104,11 +117,11 @@ func TestOrgApiKeys(t *testing.T) {
 		t.Fatalf("created %+v", keys)
 	}
 
-	found := noErr(store.OrgApiKeyByToken(s, tokens[0]))(t)
+	found := noErr(orgKeyByToken(s, tokens[0]))(t)
 	if found.Id != keys[0].Id {
 		t.Fatalf("found %+v, want %s", found, keys[0].Id)
 	}
-	if _, err := store.OrgApiKeyByToken(s, "org_unknown"); !errors.Is(err, ErrApiKeyNotFound) {
+	if _, err := orgKeyByToken(s, "org_unknown"); !errors.Is(err, ErrApiKeyNotFound) {
 		t.Fatalf("unknown token: %v", err)
 	}
 	if _, err := store.UserApiKeyByToken(s, tokens[0]); !errors.Is(err, ErrApiKeyNotFound) {
@@ -121,7 +134,7 @@ func TestOrgApiKeys(t *testing.T) {
 	if n := noErr(store.ApiKeysRevoke(s, []uuid.UUID{keys[0].Id}))(t); n != 0 {
 		t.Fatalf("revoked again %d", n)
 	}
-	if _, err := store.OrgApiKeyByToken(s, tokens[0]); !errors.Is(err, ErrApiKeyNotFound) {
+	if _, err := orgKeyByToken(s, tokens[0]); !errors.Is(err, ErrApiKeyNotFound) {
 		t.Fatalf("revoked key: %v", err)
 	}
 	got := noErr(store.ApiKeysGet(s, []uuid.UUID{keys[0].Id, keys[1].Id}))(t)
@@ -131,7 +144,7 @@ func TestOrgApiKeys(t *testing.T) {
 	}
 
 	s.exec(t, "update api_keys set created_at = now() - interval '2 days', expires_at = now() - interval '1 day' where id = $1", keys[1].Id)
-	if _, err := store.OrgApiKeyByToken(s, tokens[1]); !errors.Is(err, ErrApiKeyNotFound) {
+	if _, err := orgKeyByToken(s, tokens[1]); !errors.Is(err, ErrApiKeyNotFound) {
 		t.Fatalf("expired key: %v", err)
 	}
 }
@@ -162,7 +175,7 @@ func TestUserApiKeys(t *testing.T) {
 	if holder != (UserApiKeyHolder{UserId: alice, TimeZone: "UTC", UserApiKeyId: keys[0].Id}) {
 		t.Fatalf("holder %+v", holder)
 	}
-	if _, err := store.OrgApiKeyByToken(s, tokens[0]); !errors.Is(err, ErrApiKeyNotFound) {
+	if _, err := orgKeyByToken(s, tokens[0]); !errors.Is(err, ErrApiKeyNotFound) {
 		t.Fatalf("a USER key logs in as an org: %v", err)
 	}
 	s.exec(t, "update users set active = false where id = $1", alice)

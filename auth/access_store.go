@@ -131,8 +131,6 @@ type AccessStore interface {
 	UserApiKeysList(session psql.Session) ([]UserApiKey, error)
 	// ApiKeysRevoke revokes the keys of ids, api_keys ids, not revoked yet and returns how many
 	ApiKeysRevoke(session psql.Session, ids []uuid.UUID) (int64, error)
-	// OrgApiKeyByToken is the valid ORG key token is, or ErrApiKeyNotFound. The app finds its owner by its Id.
-	OrgApiKeyByToken(session psql.Session, token string) (ApiKey, error)
 	// UserApiKeyByToken is the active user a valid USER key token logs in, or ErrApiKeyNotFound
 	UserApiKeyByToken(session psql.Session, token string) (UserApiKeyHolder, error)
 
@@ -179,11 +177,11 @@ func roleColumns(alias string) []psql.Expr {
 /*
 HeldPermissionsFrom selects sel from the one join for "holds a permission through an active role": user_roles ur, its
 role r while active, the role's role_permissions rp and their permissions p. With activeUsers, only active users hold
-their permissions: joins users u too. Filter on ur.user_id and p.name. Aliases are prefix + ur, r, rp, p and u, so a
+their permissions: joins users u too. Filter on ur.user_id and p.name. Aliases are HeldPermissionsAliases(prefix), so a
 subquery's don't clash with its outer query's.
 */
 func HeldPermissionsFrom(sel psql.SelectClause, prefix string, activeUsers bool) psql.JoinClause {
-	ur, r, rp, p, u := prefix+"ur", prefix+"r", prefix+"rp", prefix+"p", prefix+"u"
+	ur, r, rp, p, u := HeldPermissionsAliases(prefix)
 	q := sel.From(psql.Raw("user_roles")).As(ur).
 		Join(psql.Raw("roles")).As(r).On(psql.QI(r, "id").EQ(psql.QI(ur, "role_id")), psql.QI(r, "active")).
 		Join(psql.Raw("role_permissions")).As(rp).On(psql.QI(rp, "role_id").EQ(psql.QI(r, "id"))).
@@ -192,6 +190,12 @@ func HeldPermissionsFrom(sel psql.SelectClause, prefix string, activeUsers bool)
 		q = q.Join(psql.Raw("users")).As(u).On(psql.QI(u, "id").EQ(psql.QI(ur, "user_id")), psql.QI(u, "active"))
 	}
 	return q
+}
+
+// HeldPermissionsAliases are HeldPermissionsFrom's aliases for prefix: user_roles ur, roles r, role_permissions rp,
+// permissions p and users u, each prefix + its name, for a caller that filters on them
+func HeldPermissionsAliases(prefix string) (ur, r, rp, p, u string) {
+	return prefix + "ur", prefix + "r", prefix + "rp", prefix + "p", prefix + "u"
 }
 
 // UserHoldsPermission is whether the user holds the permission, as an expression a hot path can read in a statement
