@@ -8,6 +8,14 @@ Components are plain functions that return a `gomponents.Node`. Their behavior i
 plus a little JavaScript on `window.ui` for what Datastar can't do alone: arrow keys through lists, a form as JSON,
 the headers a write sends.
 
+`collection` is the collection component: one filtered, sorted, paginated set of rows on `github.com/factorialhq/factor/query`, its
+filter controls, and a page's saved-view menu. It holds the collection's enums, signals, HTML and test ids, its core
+(`CollectionInput`, `CRenderCtx`, `Collection`, `CRunQuery`), the content that renders the rows as a list, cards or a
+table (`KItems`, `KGallery`, `KGoldenTable`, with `KContentFeature` for pagination, selection and reordering),
+`CollectionFilters`, the pickers (`CollectionPicker`), the search bar, CSV import (`CImportCSV`) and `SavedViewMenu`.
+It is generic over the app's own query, filter, signal and node types, which the app reads once with
+`collection.NewApp`; the app's writes, links and schema lookups come in as props and hooks.
+
 ## Setup
 
 It needs three things: Tailwind v4 for the classes, the stylesheet and scripts in the page's head, and the asset
