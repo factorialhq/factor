@@ -1,7 +1,7 @@
 /*
-Package auth is what an app's sign-in, sessions, roles and API keys stand on. Its schema, a Store for users
-and login sessions (Postgres, see store.go), and an AccessStore for API keys, roles, role permissions, user roles and
-permission checks, seeded from the permission list the app declares (see access_store.go). The schema: users, login_sessions, roles, permissions (with
+Package auth is what an app's sign-in, sessions, roles and API keys stand on. Its schema, a Store for users,
+login sessions and magic links (Postgres, see store.go and magic_links_store.go), and an AccessStore for API keys, roles, role permissions, user roles and
+permission checks, seeded from the permission list the app declares (see access_store.go). The schema: users, login_sessions, magic_links, roles, permissions (with
 role_permissions), user_roles and api_keys (with user_api_keys), as SQL the package owns in schema/. An app migrates it as a slice of its own declarative schema (see migrate/migrationgen): Write
 copies the files into the app's schema directory and lists them in its schema order between "# authgen:begin" and
 "# authgen:end" lines, before the app's tables that reference them. A change here reaches the database through the
@@ -36,7 +36,7 @@ const (
 var schemaFS embed.FS
 
 // schemaFiles are the files of schema/ in the order they apply: each after the tables it references
-var schemaFiles = []string{"users.sql", "roles.sql", "permissions.sql", "user_roles.sql", "login_sessions.sql", "api_keys.sql"}
+var schemaFiles = []string{"users.sql", "roles.sql", "permissions.sql", "user_roles.sql", "login_sessions.sql", "magic_links.sql", "api_keys.sql"}
 
 type File struct {
 	Name    string

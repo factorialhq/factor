@@ -92,6 +92,18 @@ type Store interface {
 	// LoginSessionsPurgeExpired deletes expired sessions and returns how many. Logins never replace another session,
 	// so without it every login ever made would stay.
 	LoginSessionsPurgeExpired(session psql.Session) (int64, error)
+
+	// MagicLinkRequest locks the active user with email, so requests for them take turns, and says whether a link may
+	// go to them: not when one was issued them within cooldown. False and a zero User for no active user.
+	MagicLinkRequest(session psql.Session, email string, cooldown time.Duration) (User, bool, error)
+	// MagicLinkIssue stores a link that went out: its token's digest only, expiring after its Lifetime
+	MagicLinkIssue(session psql.Session, link MagicLinkIssue) error
+	// MagicLinkConsume uses up link id with token, sent to email, unless it expired or was used, and locks its user
+	// while they're still active with that email. ErrMagicLinkInvalid when it can't. Call it in the transaction that
+	// creates the login session, so a sign-in that fails after can retry.
+	MagicLinkConsume(session psql.Session, id uuid.UUID, token string, email string) (User, error)
+	// MagicLinksPurgeExpired deletes links past their expiry, used or not, and returns how many
+	MagicLinksPurgeExpired(session psql.Session) (int64, error)
 }
 
 // Postgres is the Store on the tables of schema/, found through the connection's search_path

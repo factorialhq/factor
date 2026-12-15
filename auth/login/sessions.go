@@ -1,8 +1,9 @@
 /*
 Package login is a browser's sign-in on top of auth.Store: the session cookie, starting a login session (replacing the
 browser's last one) and logging out, where to go once signed in (same-origin paths only), the cookie a failed sign-in
-leaves for the sign-in page, and the OIDC flow. The app keeps its sign-in page, which emails it blocks, and where it
-records failed sign-ins, through fields and hooks.
+leaves for the sign-in page, the OIDC flow, and magic links (MagicLinks: request and sign in once; MagicLinkSender: send through mail). The
+app keeps its sign-in page, which emails it blocks, where it records failed sign-ins, and its email templates, through
+fields and hooks.
 */
 package login
 
