@@ -3,7 +3,9 @@ Package login is a browser's sign-in on top of auth.Store: the session cookie, s
 browser's last one) and logging out, where to go once signed in (same-origin paths only), the cookie a failed sign-in
 leaves for the sign-in page, the OIDC flow, and magic links (MagicLinks: request and sign in once; MagicLinkSender: send through mail). The
 app keeps its sign-in page, which emails it blocks, where it records failed sign-ins, and its email templates, through
-fields and hooks.
+fields and hooks. Also what any request signs in with (Credentials: a bearer API key or the session cookie), the 401
+and 403 answers to one that isn't signed in or lacks a permission (Refusals), and the write creating an API key
+(CreateApiKey), with the app's error writer and key reveal as hooks.
 */
 package login
 
