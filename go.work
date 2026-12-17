@@ -3,6 +3,7 @@ go 1.27.0
 use (
 	./assets
 	./auth
+	./billing
 	./dbgen
 	./ds
 	./errs
