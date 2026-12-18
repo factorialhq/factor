@@ -1,7 +1,9 @@
 /*
-Package billing is what an app's Stripe billing stands on: its schema and a Store (Postgres, see store.go) for
-customers, the webhook events Stripe sends, and subscriptions. The schema: billing_customers (a user's Stripe
-customer), billing_events (each webhook event once, by Stripe's id, and how its processing went) and
+Package billing is what an app's Stripe billing stands on: its schema, a Store (Postgres, see store.go) for customers,
+the webhook events Stripe sends, and subscriptions, and a Client (see checkout.go) that starts Stripe Checkout for a
+user, a subscription or a one-time payment, as the Stripe customer it stores for them. Client calls Stripe through
+StripeAPI: Stripe, on stripe-go with the secret key the app passes in, or a fake in tests. The schema: billing_customers
+(a user's Stripe customer), billing_events (each webhook event once, by Stripe's id, and how its processing went) and
 billing_subscriptions (a customer's subscriptions as Stripe last reported them), as SQL the package owns in schema/.
 billing_customers references auth's users, so an app migrates this after auth's schema, as a slice of its own
 declarative schema (see migrate/migrationgen): Write copies the files into the app's schema directory and lists them in

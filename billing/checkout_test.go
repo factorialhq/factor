@@ -1,0 +1,299 @@
+package billing
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/factorialhq/factor/auth"
+	"github.com/factorialhq/factor/pgtx"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+// fakeStripe is StripeAPI in memory: customers are cus_<user id>_<n>, each session's URL names its customer
+type fakeStripe struct {
+	mu        sync.Mutex
+	customers []string // id of each customer made
+	sessions  []fakeSession
+	// beforeCustomer runs inside CreateCustomer, before it answers
+	beforeCustomer func()
+	customerErr    error
+	sessionErr     error
+}
+
+type fakeSession struct {
+	customer string
+	params   Params
+}
+
+func (f *fakeStripe) CreateCustomer(_ context.Context, userId uuid.UUID) (string, error) {
+	if f.beforeCustomer != nil {
+		f.beforeCustomer()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.customerErr != nil {
+		return "", f.customerErr
+	}
+	id := fmt.Sprintf("cus_%s_%d", userId, len(f.customers)+1)
+	f.customers = append(f.customers, id)
+	return id, nil
+}
+
+func (f *fakeStripe) CreateCheckoutSession(_ context.Context, stripeCustomerId string, params Params) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sessionErr != nil {
+		return "", f.sessionErr
+	}
+	f.sessions = append(f.sessions, fakeSession{customer: stripeCustomerId, params: params})
+	return "https://checkout.stripe.test/" + stripeCustomerId, nil
+}
+
+// committedUser adds a user in a transaction of its own, as Client reads and writes in its own
+func committedUser(t *testing.T) uuid.UUID {
+	t.Helper()
+	if testPool == nil {
+		t.Skip("DATABASE_URL isn't set")
+	}
+	ctx := context.Background()
+	email := uuid.NewString() + "@example.com"
+	users, err := pgtx.Run(ctx, testPool, true, func(tx pgx.Tx) ([]auth.User, error) {
+		return auth.Postgres{}.UsersCreate(txSession{ctx, tx}, []auth.UserCreate{{Email: email, Name: email}})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return users[0].Id
+}
+
+// storedCustomer is user userId's stored Stripe customer id, or "" without one
+func storedCustomer(t *testing.T, userId uuid.UUID) string {
+	t.Helper()
+	ctx := context.Background()
+	customer, err := pgtx.Run(ctx, testPool, false, func(tx pgx.Tx) (Customer, error) {
+		return Postgres{}.CustomerForUser(txSession{ctx, tx}, userId)
+	})
+	if errors.Is(err, ErrCustomerNotFound) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return customer.StripeCustomerId
+}
+
+var subscription = Params{Mode: ModeSubscription, PriceID: "price_monthly", SuccessURL: "https://app.test/ok", CancelURL: "https://app.test/back"}
+
+// the first checkout makes and stores the user's Stripe customer, later ones reuse it
+func TestCheckoutCustomer(t *testing.T) {
+	t.Parallel()
+	ctx, fake := context.Background(), &fakeStripe{}
+	client := Client{Pool: testPool, Store: Postgres{}, Stripe: fake}
+	ada := committedUser(t)
+
+	got := must(client.CreateCheckoutSession(ctx, ada, subscription))(t)
+	customer := "cus_" + ada.String() + "_1"
+	if want := "https://checkout.stripe.test/" + customer; got != want {
+		t.Fatalf("URL: got %q, want %q", got, want)
+	}
+	if stored := storedCustomer(t, ada); stored != customer {
+		t.Fatalf("stored customer: got %q, want %q", stored, customer)
+	}
+
+	payment := Params{Mode: ModePayment, PriceID: "price_once", SuccessURL: "https://app.test/paid", CancelURL: "https://app.test/cart"}
+	must(client.CreateCheckoutSession(ctx, ada, payment))(t)
+	if len(fake.customers) != 1 {
+		t.Fatalf("want one Stripe customer made, got %v", fake.customers)
+	}
+	want := []fakeSession{{customer: customer, params: subscription}, {customer: customer, params: payment}}
+	if len(fake.sessions) != 2 || fake.sessions[0] != want[0] || fake.sessions[1] != want[1] {
+		t.Fatalf("sessions: got %+v, want %+v", fake.sessions, want)
+	}
+}
+
+// a customer stored while Stripe made another (a double click) is the one checkout uses
+func TestCheckoutCustomerStoredMeanwhile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	bob := committedUser(t)
+	fake := &fakeStripe{beforeCustomer: func() {
+		_, err := pgtx.Run(ctx, testPool, true, func(tx pgx.Tx) (Customer, error) {
+			return Postgres{}.CreateCustomer(txSession{ctx, tx}, bob, "cus_first_click")
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	}}
+	client := Client{Pool: testPool, Store: Postgres{}, Stripe: fake}
+
+	must(client.CreateCheckoutSession(ctx, bob, subscription))(t)
+	if stored := storedCustomer(t, bob); stored != "cus_first_click" {
+		t.Fatalf("stored customer: got %q, want the first click's", stored)
+	}
+	if len(fake.sessions) != 1 || fake.sessions[0].customer != "cus_first_click" {
+		t.Fatalf("want the session for the first click's customer, got %+v", fake.sessions)
+	}
+}
+
+// Stripe's errors come back, and a customer Stripe didn't make isn't stored
+func TestCheckoutStripeErrors(t *testing.T) {
+	t.Parallel()
+	ctx, refused := context.Background(), errors.New("stripe said no")
+
+	carol := committedUser(t)
+	client := Client{Pool: testPool, Store: Postgres{}, Stripe: &fakeStripe{customerErr: refused}}
+	if _, err := client.CreateCheckoutSession(ctx, carol, subscription); !errors.Is(err, refused) {
+		t.Fatalf("customer refused: got %v", err)
+	}
+	if stored := storedCustomer(t, carol); stored != "" {
+		t.Fatalf("want no customer stored, got %q", stored)
+	}
+
+	dan := committedUser(t)
+	client.Stripe = &fakeStripe{sessionErr: refused}
+	if _, err := client.CreateCheckoutSession(ctx, dan, subscription); !errors.Is(err, refused) {
+		t.Fatalf("session refused: got %v", err)
+	}
+	// the customer Stripe made is kept for the next try
+	if stored := storedCustomer(t, dan); stored == "" {
+		t.Fatal("want the customer stored")
+	}
+}
+
+// params checkout can't use are refused before any Stripe call or query
+func TestCheckoutParams(t *testing.T) {
+	t.Parallel()
+	fake := &fakeStripe{}
+	client := Client{Store: Postgres{}, Stripe: fake}
+	for name, params := range map[string]Params{
+		"no mode":        {PriceID: "price_x", SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no"},
+		"unknown mode":   {Mode: "setup", PriceID: "price_x", SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no"},
+		"no price":       {Mode: ModePayment, SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no"},
+		"no success URL": {Mode: ModePayment, PriceID: "price_x", CancelURL: "https://a.test/no"},
+		"no cancel URL":  {Mode: ModeSubscription, PriceID: "price_x", SuccessURL: "https://a.test/ok"},
+		"metered once":   {Mode: ModePayment, PriceID: "price_x", SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no", Metered: true},
+	} {
+		if _, err := client.CreateCheckoutSession(context.Background(), uuid.New(), params); err == nil {
+			t.Errorf("%s: want it refused", name)
+		}
+	}
+	if len(fake.customers)+len(fake.sessions) != 0 {
+		t.Fatalf("want no Stripe calls, got %+v", fake)
+	}
+}
+
+func TestNewStripeNeedsKey(t *testing.T) {
+	t.Parallel()
+	if _, err := NewStripe(StripeConfig{}); err == nil {
+		t.Fatal("want an empty secret key refused")
+	}
+}
+
+// Stripe sends what checkout needs to Stripe's API, here a local server standing in for it
+func TestStripeRequests(t *testing.T) {
+	t.Parallel()
+	type request struct {
+		path, auth, idempotencyKey string
+		form                       url.Values
+	}
+	var mu sync.Mutex
+	var requests []request
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		form, _ := url.ParseQuery(string(body))
+		mu.Lock()
+		requests = append(requests, request{r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("Idempotency-Key"), form})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/customers":
+			_, _ = io.WriteString(w, `{"id": "cus_123", "object": "customer"}`)
+		case "/v1/checkout/sessions":
+			_, _ = io.WriteString(w, `{"id": "cs_123", "object": "checkout.session", "url": "https://checkout.stripe.com/c/pay/cs_123"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	api := must(NewStripe(StripeConfig{SecretKey: "sk_test_fake", URL: server.URL}))(t)
+	ctx, userId := context.Background(), uuid.New()
+
+	if got := must(api.CreateCustomer(ctx, userId))(t); got != "cus_123" {
+		t.Fatalf("customer id: got %q", got)
+	}
+	payment := Params{Mode: ModePayment, PriceID: "price_once", SuccessURL: "https://app.test/paid", CancelURL: "https://app.test/cart"}
+	if got := must(api.CreateCheckoutSession(ctx, "cus_123", payment))(t); got != "https://checkout.stripe.com/c/pay/cs_123" {
+		t.Fatalf("session URL: got %q", got)
+	}
+
+	if len(requests) != 2 {
+		t.Fatalf("want 2 requests, got %+v", requests)
+	}
+	customer, session := requests[0], requests[1]
+	// no key of ours: stripe-go makes one per call, which its retries share
+	if customer.path != "/v1/customers" || customer.idempotencyKey == "" ||
+		customer.form.Get("metadata[user_id]") != userId.String() || !strings.Contains(customer.auth, "sk_test_fake") {
+		t.Fatalf("customer request: got %+v", customer)
+	}
+	want := map[string]string{
+		"mode": "payment", "customer": "cus_123", "success_url": "https://app.test/paid", "cancel_url": "https://app.test/cart",
+		"line_items[0][price]": "price_once", "line_items[0][quantity]": "1",
+	}
+	if session.path != "/v1/checkout/sessions" {
+		t.Fatalf("session request path: got %q", session.path)
+	}
+	for key, value := range want {
+		if got := session.form.Get(key); got != value {
+			t.Errorf("session %s: got %q, want %q", key, got, value)
+		}
+	}
+}
+
+// a metered price is sent without a quantity, which Stripe refuses for one
+func TestStripeMeteredPrice(t *testing.T) {
+	t.Parallel()
+	var form url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		form, _ = url.ParseQuery(string(body))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id": "cs_123", "object": "checkout.session", "url": "https://checkout.stripe.com/c/pay/cs_123"}`)
+	}))
+	defer server.Close()
+	api := must(NewStripe(StripeConfig{SecretKey: "sk_test_fake", URL: server.URL}))(t)
+
+	metered := subscription
+	metered.Metered = true
+	must(api.CreateCheckoutSession(context.Background(), "cus_123", metered))(t)
+	if form.Get("line_items[0][price]") != metered.PriceID || form.Has("line_items[0][quantity]") {
+		t.Fatalf("want the price without a quantity, got %v", form)
+	}
+}
+
+// only Stripe not having the customer is ErrStripeCustomerMissing: a missing price is Stripe's own error
+func TestStripeCustomerMissing(t *testing.T) {
+	t.Parallel()
+	for param, missing := range map[string]bool{"customer": true, "line_items[0][price]": false} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprintf(w, `{"error": {"type": "invalid_request_error", "code": "resource_missing", "param": %q, "message": "No such thing"}}`, param)
+		}))
+		defer server.Close()
+		api := must(NewStripe(StripeConfig{SecretKey: "sk_test_fake", URL: server.URL}))(t)
+		_, err := api.CreateCheckoutSession(context.Background(), "cus_gone", subscription)
+		if err == nil || errors.Is(err, ErrStripeCustomerMissing) != missing {
+			t.Errorf("%s missing: got %v, want ErrStripeCustomerMissing %v", param, err, missing)
+		}
+	}
+}

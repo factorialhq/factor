@@ -11,7 +11,6 @@ import (
 
 	"github.com/factorialhq/factor/auth"
 	"github.com/factorialhq/factor/pgtestdb"
-	"github.com/factorialhq/factor/psql"
 
 	"github.com/aarondl/opt/null"
 	"github.com/google/uuid"
@@ -82,14 +81,6 @@ func runTests(m *testing.M) int {
 	testPool = pool
 	return m.Run()
 }
-
-type txSession struct {
-	ctx context.Context
-	tx  pgx.Tx
-}
-
-func (s txSession) Context() context.Context { return s.ctx }
-func (s txSession) Querier() psql.Querier    { return s.tx }
 
 // session is a transaction on the test database, rolled back after the test
 func session(t *testing.T) txSession {
