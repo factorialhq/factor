@@ -124,11 +124,6 @@ func genGoAPIClient(cfg Config, client GoAPIClient, routes []Route) []byte {
 	if client.Package.Path == "" {
 		panic("GoAPIClient needs a Package")
 	}
-	documented := slices.DeleteFunc(slices.Clone(routes), func(r Route) bool { return r.Doc == nil })
-	slices.SortFunc(documented, func(a, b Route) int {
-		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Method, b.Method))
-	})
-
 	f := newFile()
 	f.doc = client.Doc
 	for _, std := range []string{"bytes", "context", "encoding/json", "errors", "fmt", "io", "net/http", "strings", "time"} {
@@ -137,10 +132,7 @@ func genGoAPIClient(cfg Config, client GoAPIClient, routes []Route) []byte {
 	var b strings.Builder
 	b.WriteString(goAPIClientRuntime)
 	seen := map[string]string{}
-	for _, r := range documented {
-		if r.Path == "" || r.Method == "" {
-			panic(fmt.Sprintf("a documented route needs a path and a method: %q %q", r.Method, r.Path))
-		}
+	for _, r := range documentedRoutes(routes) {
 		name := goAPIClientMethodName(client, r)
 		if other, ok := seen[name]; ok {
 			panic(fmt.Sprintf("the routes %s and %s %s both make the client method %s", other, r.Method, r.Path, name))
@@ -149,6 +141,20 @@ func genGoAPIClient(cfg Config, client GoAPIClient, routes []Route) []byte {
 		b.WriteString(goAPIClientMethod(f, name, r))
 	}
 	return f.source(cfg, client.Package, b.String())
+}
+
+// documentedRoutes is the routes with a Doc, the client's methods and the CLI's commands, ordered by path and method
+func documentedRoutes(routes []Route) []Route {
+	documented := slices.DeleteFunc(slices.Clone(routes), func(r Route) bool { return r.Doc == nil })
+	for _, r := range documented {
+		if r.Path == "" || r.Method == "" {
+			panic(fmt.Sprintf("a documented route needs a path and a method: %q %q", r.Method, r.Path))
+		}
+	}
+	slices.SortFunc(documented, func(a, b Route) int {
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Method, b.Method))
+	})
+	return documented
 }
 
 // goAPIClientMethodName is a route's method on the client: its HTTP method, then its path without the prefix

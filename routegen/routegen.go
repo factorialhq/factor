@@ -10,6 +10,7 @@ Package routegen generates a server's typed routes from a list of them, for Data
   - registers, optional: one function mounting each route's handler on the router
   - an OpenAPI 3.1 spec, optional, of the routes that carry a Doc
   - a typed Go client, optional, of the same routes
+  - a command line program over that client, optional: a subcommand per route
 
 The caller describes each route once (its path, method, request type, handler expression and docs) and writes the files
 Generate returns wherever its packages live:
@@ -118,6 +119,8 @@ type Config struct {
 	OpenAPI *OpenAPI
 	// GoAPIClient, when set, generates a Go client of the routes with a Doc
 	GoAPIClient *GoAPIClient
+	// GoAPICLI, when set, generates a command line program over the GoAPIClient, which it needs
+	GoAPICLI *GoAPICLI
 	// QueryType is what a QueryState route sends as its query
 	QueryType reflect.Type
 	// Regenerate is the command the generated files' header tells a reader to run instead of editing, e.g. "go
@@ -167,11 +170,11 @@ type Mount struct {
 	DataFunc string
 }
 
-// Files are the generated sources, and the OpenAPI spec as JSON. Registers, OpenAPI and GoAPIClient are nil when not
-// configured.
+// Files are the generated sources, and the OpenAPI spec as JSON. Registers, OpenAPI, GoAPIClient and GoAPICLI are nil
+// when not configured.
 type Files struct {
-	Routes, Payloads, Actions, Registers, GoAPIClient []byte
-	OpenAPI                                           []byte
+	Routes, Payloads, Actions, Registers, GoAPIClient, GoAPICLI []byte
+	OpenAPI                                                     []byte
 }
 
 // Generate returns the generated files for routes
@@ -224,6 +227,9 @@ func Generate(cfg Config, routes []Route) (files Files, err error) {
 	}
 	if cfg.GoAPIClient != nil {
 		files.GoAPIClient = genGoAPIClient(cfg, *cfg.GoAPIClient, routes)
+	}
+	if cfg.GoAPICLI != nil {
+		files.GoAPICLI = genGoAPICLI(cfg, *cfg.GoAPICLI, routes)
 	}
 	return files, nil
 }

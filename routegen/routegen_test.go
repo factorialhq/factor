@@ -62,7 +62,7 @@ func generate(t *testing.T, cfg Config, routes []Route) Files {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, src := range map[string][]byte{"routes": files.Routes, "payloads": files.Payloads, "actions": files.Actions, "registers": files.Registers, "goapiclient": files.GoAPIClient} {
+	for name, src := range map[string][]byte{"routes": files.Routes, "payloads": files.Payloads, "actions": files.Actions, "registers": files.Registers, "goapiclient": files.GoAPIClient, "goapicli": files.GoAPICLI} {
 		if src == nil {
 			continue
 		}
