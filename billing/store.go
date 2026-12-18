@@ -42,8 +42,10 @@ type EventInsert struct {
 	Payload       json.RawMessage
 }
 
-// InsertedEvent is what InsertEvent found: whether the delivery is new, and the stored event's status
+// InsertedEvent is what InsertEvent found: the stored event's id, whether the delivery is new, and its status
 type InsertedEvent struct {
+	// Id is the stored event's billing_events.id, new or not
+	Id uuid.UUID
 	// New is whether this delivery stored the event: false when Stripe sent it before
 	New bool
 	// Status is the stored event's: RECEIVED when new, else what its last processing left
@@ -98,11 +100,12 @@ type Store interface {
 	// GetByStripeId is the customer with Stripe's id stripeCustomerId, or ErrCustomerNotFound
 	GetByStripeId(session psql.Session, stripeCustomerId string) (Customer, error)
 
-	// InsertEvent stores a webhook event as RECEIVED and says whether it's new and its stored status. When Stripe sent
-	// it before, the stored one is left as it was; it still NeedsProcessing unless it was PROCESSED. It locks the
-	// event's row until the session's transaction ends, and a redelivery waits for that, so callers must insert,
-	// process and MarkEvent in one transaction: then a redelivery sees how the first one's processing ended instead of
-	// processing it at the same time. Two rules follow, since the lock is held throughout:
+	// InsertEvent stores a webhook event as RECEIVED and returns its id, whether it's new and its stored status. When
+	// Stripe sent it before, the stored one is left as it was; it still NeedsProcessing unless it was PROCESSED. It
+	// locks the event's row until the session's transaction ends, and a redelivery waits for that. A caller that
+	// processes the event as it stores it must insert, process and MarkEvent in one transaction: then a redelivery sees
+	// how the first one's processing ended instead of processing it at the same time. (WebhookHandler doesn't process:
+	// it stores the event and queues a job in one short transaction.) Two rules follow, since the lock is held throughout:
 	//   - run processing in a savepoint, and on its error roll back to the savepoint, then MarkEvent FAILED and commit.
 	//     Returning the error instead rolls back the whole transaction, the event row and FAILED mark with it.
 	//   - make no Stripe API calls inside it: everything processing needs is in the event's payload, and a slow call
@@ -194,25 +197,28 @@ func (Postgres) InsertEvent(session psql.Session, event EventInsert) (InsertedEv
 	if !json.Valid(event.Payload) {
 		return InsertedEvent{}, fmt.Errorf("billing: event %s has a payload that isn't JSON", event.StripeEventId)
 	}
-	inserted, err := psql.Exec(session, psql.Insert(eventsTable, "stripe_event_id", "type", "payload").
+	type stored struct {
+		Id     uuid.UUID   `db:"id"`
+		Status EventStatus `db:"status"`
+	}
+	inserted, err := psql.Scan[stored](session, psql.Insert(eventsTable, "stripe_event_id", "type", "payload").
 		Values(psql.Tuple(psql.Arg(event.StripeEventId), psql.Arg(event.Type), psql.Cast(psql.Arg(string(event.Payload)), "jsonb"))).
-		OnConflict("stripe_event_id").DoNothing())
+		OnConflict("stripe_event_id").DoNothing().
+		Returning(psql.Raw("id"), psql.Raw("status")))
 	if err != nil {
 		return InsertedEvent{}, err
 	}
-	if inserted == 1 {
-		return InsertedEvent{New: true, Status: EventReceived}, nil
+	if len(inserted) == 1 {
+		return InsertedEvent{Id: inserted[0].Id, New: true, Status: inserted[0].Status}, nil
 	}
 	// for update: waits for a transaction still processing the event (one reprocessing it after a FAILED holds this
 	// lock), so the status read is how that processing ended
-	stored, err := psql.One[struct {
-		Status EventStatus `db:"status"`
-	}](session, psql.Select(psql.Raw("status")).From(psql.Raw(eventsTable)).
+	found, err := psql.One[stored](session, psql.Select(psql.Raw("id"), psql.Raw("status")).From(psql.Raw(eventsTable)).
 		Where(psql.Raw("stripe_event_id").EQ(psql.Arg(event.StripeEventId))).ForUpdate())
 	if err != nil {
 		return InsertedEvent{}, err
 	}
-	return InsertedEvent{Status: stored.Status}, nil
+	return InsertedEvent{Id: found.Id, Status: found.Status}, nil
 }
 
 func (Postgres) MarkEvent(session psql.Session, stripeEventId string, status EventStatus, errorMessage string) error {
