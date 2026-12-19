@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 
 	"github.com/factorialhq/factor/pgtx"
 	"github.com/factorialhq/factor/psql"
@@ -23,15 +24,15 @@ const (
 )
 
 /*
-ErrStripeCustomerMissing is a checkout for a stored customer Stripe doesn't have: deleted in Stripe's dashboard, or made
-with another account's or mode's key (test, live). Every checkout for the user fails with it until their
+ErrStripeCustomerMissing is a checkout or portal session for a stored customer Stripe doesn't have: deleted in Stripe's
+dashboard, or made with another account's or mode's key (test, live). Every one for the user fails with it until their
 billing_customers row names a customer Stripe has. Client doesn't make a new one itself: with the wrong key configured
 it would overwrite good customers' ids.
 */
 var ErrStripeCustomerMissing = errors.New("billing: Stripe doesn't have the stored customer")
 
 // Params is a Checkout session to start: one of PriceID, bought in Mode, sending the user back to SuccessURL once paid
-// or to CancelURL when they leave. All but Metered are required.
+// or to CancelURL when they leave, both absolute http or https URLs. All but Metered are required.
 type Params struct {
 	Mode       Mode
 	PriceID    string
@@ -46,13 +47,22 @@ func (p Params) validate() error {
 	if p.Mode != ModeSubscription && p.Mode != ModePayment {
 		return fmt.Errorf("billing: unknown checkout mode %q", p.Mode)
 	}
-	if p.PriceID == "" || p.SuccessURL == "" || p.CancelURL == "" {
-		return errors.New("billing: checkout needs a price, a success URL and a cancel URL")
+	if p.PriceID == "" {
+		return errors.New("billing: checkout needs a price")
+	}
+	if !absoluteURL(p.SuccessURL) || !absoluteURL(p.CancelURL) {
+		return fmt.Errorf("billing: checkout needs absolute success and cancel URLs, got %q and %q", p.SuccessURL, p.CancelURL)
 	}
 	if p.Metered && p.Mode != ModeSubscription {
 		return errors.New("billing: a metered price is only sold as a subscription")
 	}
 	return nil
+}
+
+// absoluteURL is whether s is an absolute http or https URL with a host, the only kind Stripe sends a user back to
+func absoluteURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
 // StripeAPI is the slice of Stripe's API that Client calls: Stripe (on stripe-go) in an app, a fake in tests
@@ -62,6 +72,9 @@ type StripeAPI interface {
 	// CreateCheckoutSession starts a Checkout session for customer stripeCustomerId and returns the URL to send them to,
 	// or ErrStripeCustomerMissing when Stripe has no such customer
 	CreateCheckoutSession(ctx context.Context, stripeCustomerId string, params Params) (string, error)
+	// CreatePortalSession starts a customer portal session for customer stripeCustomerId, sending them back to returnURL,
+	// and returns the URL to send them to, or ErrStripeCustomerMissing when Stripe has no such customer
+	CreatePortalSession(ctx context.Context, stripeCustomerId string, returnURL string) (string, error)
 }
 
 /*
@@ -175,17 +188,23 @@ func (s Stripe) CreateCheckoutSession(ctx context.Context, stripeCustomerId stri
 		CancelURL:  stripe.String(params.CancelURL),
 		LineItems:  []*stripe.CheckoutSessionCreateLineItemParams{item},
 	})
-	var refusal *stripe.Error
-	if errors.As(err, &refusal) && refusal.Code == stripe.ErrorCodeResourceMissing && refusal.Param == "customer" {
-		return "", fmt.Errorf("%w (%s): %w", ErrStripeCustomerMissing, stripeCustomerId, err)
-	}
 	if err != nil {
-		return "", err
+		return "", customerMissing(stripeCustomerId, err)
 	}
 	if session.URL == "" {
 		return "", fmt.Errorf("billing: Stripe returned checkout session %s without a URL", session.ID)
 	}
 	return session.URL, nil
+}
+
+// customerMissing is err, wrapped in ErrStripeCustomerMissing when Stripe refused the request for not having customer
+// stripeCustomerId
+func customerMissing(stripeCustomerId string, err error) error {
+	var refusal *stripe.Error
+	if errors.As(err, &refusal) && refusal.Code == stripe.ErrorCodeResourceMissing && refusal.Param == "customer" {
+		return fmt.Errorf("%w (%s): %w", ErrStripeCustomerMissing, stripeCustomerId, err)
+	}
+	return err
 }
 
 // txSession is a psql.Session on a pgtx transaction

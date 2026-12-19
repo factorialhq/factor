@@ -414,3 +414,33 @@ func TestUpsertSubscription(t *testing.T) {
 		t.Fatal("want a subscription of an unknown customer refused")
 	}
 }
+
+// a user's subscriptions are their customer's, in any status, the latest period end first; none without a customer
+func TestSubscriptionsForUser(t *testing.T) {
+	t.Parallel()
+	s, store := session(t), Postgres{}
+	ada, bob, carol := user(t, s, "subs-ada@example.com"), user(t, s, "subs-bob@example.com"), user(t, s, "subs-carol@example.com")
+	adaCustomer := must(store.CreateCustomer(s, ada, "cus_subs_ada"))(t)
+	bobCustomer := must(store.CreateCustomer(s, bob, "cus_subs_bob"))(t)
+	periodEnd := time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC)
+	eventAt := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	upsert := func(customerId uuid.UUID, stripeId, status string, end time.Time) Subscription {
+		t.Helper()
+		return must(store.UpsertSubscription(s, SubscriptionUpsert{CustomerId: customerId, StripeSubscriptionId: stripeId,
+			Status: status, StripePriceId: "price_monthly", CurrentPeriodEnd: end, StripeUpdatedAt: eventAt}))(t)
+	}
+	old := upsert(adaCustomer.Id, "sub_subs_old", "canceled", periodEnd.AddDate(0, -1, 0))
+	current := upsert(adaCustomer.Id, "sub_subs_current", "active", periodEnd)
+	upsert(bobCustomer.Id, "sub_subs_bob", "active", periodEnd)
+
+	got := must(store.SubscriptionsForUser(s, ada))(t)
+	if len(got) != 2 || got[0] != current || got[1] != old {
+		t.Fatalf("got %+v, want %+v then %+v", got, current, old)
+	}
+	if got := must(store.SubscriptionsForUser(s, carol))(t); len(got) != 0 {
+		t.Fatalf("want none for a user without a customer, got %+v", got)
+	}
+	if got := must(store.SubscriptionsForUser(s, uuid.New()))(t); len(got) != 0 {
+		t.Fatalf("want none for an unknown user, got %+v", got)
+	}
+}

@@ -24,10 +24,17 @@ type fakeStripe struct {
 	mu        sync.Mutex
 	customers []string // id of each customer made
 	sessions  []fakeSession
+	portals   []fakePortal
 	// beforeCustomer runs inside CreateCustomer, before it answers
 	beforeCustomer func()
 	customerErr    error
 	sessionErr     error
+	portalErr      error
+}
+
+type fakePortal struct {
+	customer  string
+	returnURL string
 }
 
 type fakeSession struct {
@@ -57,6 +64,16 @@ func (f *fakeStripe) CreateCheckoutSession(_ context.Context, stripeCustomerId s
 	}
 	f.sessions = append(f.sessions, fakeSession{customer: stripeCustomerId, params: params})
 	return "https://checkout.stripe.test/" + stripeCustomerId, nil
+}
+
+func (f *fakeStripe) CreatePortalSession(_ context.Context, stripeCustomerId string, returnURL string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.portalErr != nil {
+		return "", f.portalErr
+	}
+	f.portals = append(f.portals, fakePortal{customer: stripeCustomerId, returnURL: returnURL})
+	return "https://billing.stripe.test/" + stripeCustomerId, nil
 }
 
 // committedUser adds a user in a transaction of its own, as Client reads and writes in its own
@@ -176,12 +193,14 @@ func TestCheckoutParams(t *testing.T) {
 	fake := &fakeStripe{}
 	client := Client{Store: Postgres{}, Stripe: fake}
 	for name, params := range map[string]Params{
-		"no mode":        {PriceID: "price_x", SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no"},
-		"unknown mode":   {Mode: "setup", PriceID: "price_x", SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no"},
-		"no price":       {Mode: ModePayment, SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no"},
-		"no success URL": {Mode: ModePayment, PriceID: "price_x", CancelURL: "https://a.test/no"},
-		"no cancel URL":  {Mode: ModeSubscription, PriceID: "price_x", SuccessURL: "https://a.test/ok"},
-		"metered once":   {Mode: ModePayment, PriceID: "price_x", SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no", Metered: true},
+		"no mode":              {PriceID: "price_x", SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no"},
+		"unknown mode":         {Mode: "setup", PriceID: "price_x", SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no"},
+		"no price":             {Mode: ModePayment, SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no"},
+		"no success URL":       {Mode: ModePayment, PriceID: "price_x", CancelURL: "https://a.test/no"},
+		"no cancel URL":        {Mode: ModeSubscription, PriceID: "price_x", SuccessURL: "https://a.test/ok"},
+		"relative success URL": {Mode: ModePayment, PriceID: "price_x", SuccessURL: "/ok", CancelURL: "https://a.test/no"},
+		"relative cancel URL":  {Mode: ModePayment, PriceID: "price_x", SuccessURL: "https://a.test/ok", CancelURL: "/no"},
+		"metered once":         {Mode: ModePayment, PriceID: "price_x", SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no", Metered: true},
 	} {
 		if _, err := client.CreateCheckoutSession(context.Background(), uuid.New(), params); err == nil {
 			t.Errorf("%s: want it refused", name)
@@ -189,6 +208,51 @@ func TestCheckoutParams(t *testing.T) {
 	}
 	if len(fake.customers)+len(fake.sessions) != 0 {
 		t.Fatalf("want no Stripe calls, got %+v", fake)
+	}
+}
+
+// the portal is for the user's stored customer, and never makes one
+func TestPortal(t *testing.T) {
+	t.Parallel()
+	ctx, fake := context.Background(), &fakeStripe{}
+	client := Client{Pool: testPool, Store: Postgres{}, Stripe: fake}
+	ada, bob := committedUser(t), committedUser(t)
+	committedCustomer(t, ada, "cus_portal_ada")
+
+	got := must(client.CreatePortalSession(ctx, ada, "https://app.test/account"))(t)
+	if want := "https://billing.stripe.test/cus_portal_ada"; got != want {
+		t.Fatalf("URL: got %q, want %q", got, want)
+	}
+	if want := (fakePortal{customer: "cus_portal_ada", returnURL: "https://app.test/account"}); len(fake.portals) != 1 || fake.portals[0] != want {
+		t.Fatalf("portals: got %+v, want %+v", fake.portals, want)
+	}
+
+	if _, err := client.CreatePortalSession(ctx, bob, "https://app.test/account"); !errors.Is(err, ErrCustomerNotFound) {
+		t.Fatalf("user without a customer: got %v, want ErrCustomerNotFound", err)
+	}
+	if len(fake.customers) != 0 || len(fake.portals) != 1 || storedCustomer(t, bob) != "" {
+		t.Fatalf("want no customer made and no other session, got %+v", fake)
+	}
+
+	refused := errors.New("stripe said no")
+	client.Stripe = &fakeStripe{portalErr: refused}
+	if _, err := client.CreatePortalSession(ctx, ada, "https://app.test/account"); !errors.Is(err, refused) {
+		t.Fatalf("portal refused: got %v", err)
+	}
+}
+
+// a return URL that isn't absolute http(s) is refused before any query or Stripe call
+func TestPortalReturnURL(t *testing.T) {
+	t.Parallel()
+	fake := &fakeStripe{}
+	client := Client{Store: Postgres{}, Stripe: fake}
+	for _, returnURL := range []string{"", "/account", "app.test/account", "//app.test/account", "ftp://app.test/account", "https://"} {
+		if _, err := client.CreatePortalSession(context.Background(), uuid.New(), returnURL); err == nil {
+			t.Errorf("%q: want it refused", returnURL)
+		}
+	}
+	if len(fake.portals) != 0 {
+		t.Fatalf("want no Stripe calls, got %+v", fake.portals)
 	}
 }
 
@@ -220,6 +284,8 @@ func TestStripeRequests(t *testing.T) {
 			_, _ = io.WriteString(w, `{"id": "cus_123", "object": "customer"}`)
 		case "/v1/checkout/sessions":
 			_, _ = io.WriteString(w, `{"id": "cs_123", "object": "checkout.session", "url": "https://checkout.stripe.com/c/pay/cs_123"}`)
+		case "/v1/billing_portal/sessions":
+			_, _ = io.WriteString(w, `{"id": "bps_123", "object": "billing_portal.session", "url": "https://billing.stripe.com/p/session/bps_123"}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -236,10 +302,18 @@ func TestStripeRequests(t *testing.T) {
 		t.Fatalf("session URL: got %q", got)
 	}
 
-	if len(requests) != 2 {
-		t.Fatalf("want 2 requests, got %+v", requests)
+	if got := must(api.CreatePortalSession(ctx, "cus_123", "https://app.test/account"))(t); got != "https://billing.stripe.com/p/session/bps_123" {
+		t.Fatalf("portal URL: got %q", got)
 	}
-	customer, session := requests[0], requests[1]
+
+	if len(requests) != 3 {
+		t.Fatalf("want 3 requests, got %+v", requests)
+	}
+	customer, session, portal := requests[0], requests[1], requests[2]
+	if portal.path != "/v1/billing_portal/sessions" || portal.form.Get("customer") != "cus_123" ||
+		portal.form.Get("return_url") != "https://app.test/account" {
+		t.Fatalf("portal request: got %+v", portal)
+	}
 	// no key of ours: stripe-go makes one per call, which its retries share
 	if customer.path != "/v1/customers" || customer.idempotencyKey == "" ||
 		customer.form.Get("metadata[user_id]") != userId.String() || !strings.Contains(customer.auth, "sk_test_fake") {
@@ -280,7 +354,7 @@ func TestStripeMeteredPrice(t *testing.T) {
 	}
 }
 
-// only Stripe not having the customer is ErrStripeCustomerMissing: a missing price is Stripe's own error
+// only Stripe not having the customer is ErrStripeCustomerMissing, for checkout and the portal: a missing price is Stripe's own error
 func TestStripeCustomerMissing(t *testing.T) {
 	t.Parallel()
 	for param, missing := range map[string]bool{"customer": true, "line_items[0][price]": false} {
@@ -293,7 +367,11 @@ func TestStripeCustomerMissing(t *testing.T) {
 		api := must(NewStripe(StripeConfig{SecretKey: "sk_test_fake", URL: server.URL}))(t)
 		_, err := api.CreateCheckoutSession(context.Background(), "cus_gone", subscription)
 		if err == nil || errors.Is(err, ErrStripeCustomerMissing) != missing {
-			t.Errorf("%s missing: got %v, want ErrStripeCustomerMissing %v", param, err, missing)
+			t.Errorf("checkout, %s missing: got %v, want ErrStripeCustomerMissing %v", param, err, missing)
+		}
+		_, err = api.CreatePortalSession(context.Background(), "cus_gone", "https://app.test/account")
+		if err == nil || errors.Is(err, ErrStripeCustomerMissing) != missing {
+			t.Errorf("portal, %s missing: got %v, want ErrStripeCustomerMissing %v", param, err, missing)
 		}
 	}
 }

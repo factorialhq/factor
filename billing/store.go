@@ -135,6 +135,9 @@ type Store interface {
 	// same-second update arriving after the delete doesn't revive it, and except an incomplete one when the stored one
 	// isn't, so Checkout's same-second created (incomplete) arriving after its updated (active) doesn't undo the payment.
 	UpsertSubscription(session psql.Session, subscription SubscriptionUpsert) (Subscription, error)
+	// SubscriptionsForUser is every subscription of user userId's customer, in any status, the latest period end first.
+	// None when the user has no customer.
+	SubscriptionsForUser(session psql.Session, userId uuid.UUID) ([]Subscription, error)
 }
 
 // Postgres is the Store on the tables of schema/, found through the connection's search_path
@@ -306,4 +309,17 @@ func (Postgres) UpsertSubscription(session psql.Session, subscription Subscripti
 	}
 	return psql.One[Subscription](session, psql.Select(raws(subscriptionColumns)...).From(psql.Raw(subscriptionsTable)).
 		Where(psql.Raw("stripe_subscription_id").EQ(psql.Arg(subscription.StripeSubscriptionId))))
+}
+
+func (Postgres) SubscriptionsForUser(session psql.Session, userId uuid.UUID) ([]Subscription, error) {
+	cols := make([]psql.Expr, len(subscriptionColumns))
+	for i, name := range subscriptionColumns {
+		cols[i] = psql.QI(subscriptionsTable, name)
+	}
+	// billing_customers' unique user_id and billing_subscriptions' customer_id index make this two index lookups
+	return psql.Scan[Subscription](session, psql.Select(cols...).From(psql.Raw(subscriptionsTable)).
+		Join(psql.Raw(customersTable)).On(psql.QI(customersTable, "id").EQ(psql.QI(subscriptionsTable, "customer_id"))).
+		Where(psql.QI(customersTable, "user_id").EQ(psql.Arg(userId))).
+		OrderBy(psql.Order{Expr: psql.QI(subscriptionsTable, "current_period_end"), Desc: true},
+			psql.Order{Expr: psql.QI(subscriptionsTable, "id")}))
 }
