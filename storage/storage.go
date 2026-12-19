@@ -1,6 +1,7 @@
 /*
 Package storage keeps objects (uploaded files, generated pages) under string keys behind one Store interface, backed by
-S3 (any S3-compatible service, path-style). Tests can swap in their own Store.
+S3 (any S3-compatible service, path-style, NewS3) or a directory on local disk (NewLocal), for development and
+single-machine deploys. Tests can swap in their own Store, or a Local in a temporary directory.
 */
 package storage
 
