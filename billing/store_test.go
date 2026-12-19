@@ -28,6 +28,24 @@ const (
 
 var testPool *pgxpool.Pool
 
+const jobsTable = `create table jobs(
+    id uuid primary key default uuidv7(),
+    kind text not null,
+    subject_id uuid,
+    status text not null default 'PENDING',
+    attempts int not null default 0,
+    next_attempt_at timestamptz not null default now(),
+    last_error text,
+    dedupe_key text,
+    created_at timestamptz not null default now(),
+    finished_at timestamptz,
+    check (status in ('PENDING', 'DONE', 'FAILED')),
+    check (attempts >= 0),
+    check ((status = 'PENDING') = (finished_at is null)),
+    unique (kind, dedupe_key)
+);
+create index jobs_due_idx on jobs(kind, next_attempt_at, id) where status = 'PENDING';`
+
 func TestMain(m *testing.M) {
 	os.Exit(runTests(m))
 }
@@ -77,6 +95,11 @@ func runTests(m *testing.M) int {
 			fmt.Println(file.Name, err)
 			return 1
 		}
+	}
+	// jobqueue's table, as its package doc gives it, for the test that runs EventJobKind jobs through a queue
+	if _, err := pool.Exec(ctx, jobsTable); err != nil {
+		fmt.Println("jobs", err)
+		return 1
 	}
 	testPool = pool
 	return m.Run()
@@ -252,6 +275,15 @@ func TestEvents(t *testing.T) {
 	noErr(t, store.MarkEvent(s, "evt_2", EventProcessed, ""))
 	if got := readEvent(t, s, "evt_2"); got.Status != EventProcessed || !got.LastError.IsNull() {
 		t.Fatalf("processed after failing: got %+v", got)
+	}
+
+	locked := must(store.LockEvent(s, second.Id))(t)
+	if locked.Id != second.Id || locked.StripeEventId != "evt_2" || locked.Type != "customer.subscription.updated" ||
+		locked.Status != EventProcessed || string(locked.Payload) == "" {
+		t.Fatalf("by id: got %+v", locked)
+	}
+	if _, err := store.LockEvent(s, uuid.New()); !errors.Is(err, ErrEventNotFound) {
+		t.Fatalf("want ErrEventNotFound for an id never stored, got %v", err)
 	}
 
 	if err := store.MarkEvent(s, "evt_none", EventProcessed, ""); !errors.Is(err, ErrEventNotFound) {

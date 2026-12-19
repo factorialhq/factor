@@ -19,7 +19,8 @@ import (
 )
 
 const (
-	// EventJobKind is the job WebhookHandler queues for each new event, its SubjectId the event's billing_events.id
+	// EventJobKind is the job WebhookHandler queues for each new event, its SubjectId the event's billing_events.id.
+	// Register handles it.
 	EventJobKind = "billing.event"
 	// MaxWebhookBody caps a webhook request's body. Stripe's events are far smaller; a larger body is refused with 413.
 	MaxWebhookBody = 1 << 20

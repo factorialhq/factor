@@ -58,6 +58,15 @@ func (e InsertedEvent) NeedsProcessing() bool {
 	return e.Status != EventProcessed
 }
 
+// Event is a stored billing_events row, as the processor reads it
+type Event struct {
+	Id            uuid.UUID       `db:"id"`
+	StripeEventId string          `db:"stripe_event_id"`
+	Type          string          `db:"type"`
+	Payload       json.RawMessage `db:"payload"`
+	Status        EventStatus     `db:"status"`
+}
+
 // Subscription is a billing_subscriptions row, as Stripe last reported it
 type Subscription struct {
 	Id                   uuid.UUID `db:"id"`
@@ -116,6 +125,9 @@ type Store interface {
 	// stored. Marking FAILED after processing failed needs the savepoint InsertEvent describes: in a transaction the
 	// failure aborted, or one the caller then rolls back, the mark is lost.
 	MarkEvent(session psql.Session, stripeEventId string, status EventStatus, errorMessage string) error
+	// LockEvent is the stored event with billing_events id id, or ErrEventNotFound. It locks the event's row until the
+	// session's transaction ends, as InsertEvent does: a redelivery waits for the processing holding it.
+	LockEvent(session psql.Session, id uuid.UUID) (Event, error)
 
 	// UpsertSubscription stores a subscription, or overwrites the one with its Stripe id unless that one came from a
 	// later Stripe event (StripeUpdatedAt), and returns the stored one. Event times are whole seconds: an event from the
@@ -138,6 +150,7 @@ const (
 
 var (
 	customerColumns     = []string{"id", "user_id", "stripe_customer_id", "created_at"}
+	eventColumns        = []string{"id", "stripe_event_id", "type", "payload", "status"}
 	subscriptionColumns = []string{"id", "customer_id", "stripe_subscription_id", "status", "stripe_price_id", "current_period_end",
 		"cancel_at_period_end", "stripe_updated_at", "updated_at"}
 )
@@ -245,6 +258,18 @@ func (Postgres) MarkEvent(session psql.Session, stripeEventId string, status Eve
 		return ErrEventNotFound
 	}
 	return nil
+}
+
+func (Postgres) LockEvent(session psql.Session, id uuid.UUID) (Event, error) {
+	events, err := psql.Scan[Event](session, psql.Select(raws(eventColumns)...).From(psql.Raw(eventsTable)).
+		Where(psql.Raw("id").EQ(psql.Arg(id))).ForUpdate())
+	if err != nil {
+		return Event{}, err
+	}
+	if len(events) == 0 {
+		return Event{}, ErrEventNotFound
+	}
+	return events[0], nil
 }
 
 func (Postgres) UpsertSubscription(session psql.Session, subscription SubscriptionUpsert) (Subscription, error) {
