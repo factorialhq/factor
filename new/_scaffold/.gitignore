@@ -1,0 +1,15 @@
+# settings and secrets
+.env
+.env.*
+!.env.example
+
+# uploaded files, when kept on local disk (STORAGE_DIR in .env.example)
+/data/
+
+# built binaries, logs and temporary files
+/server
+/bin/
+/tmp/
+*.log
+*.test
+.DS_Store

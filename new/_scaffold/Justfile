@@ -1,0 +1,35 @@
+# Light tooling for the app. The server reads its settings from .env (copy .env.example), or the environment.
+#
+# The tests and the schema recipes need SCAFFOLD_TEST_DATABASE_URL in the environment: an admin database on a throwaway
+# Postgres server that only this machine uses. They make and force-drop databases there, and the tests also drop what
+# earlier runs left, any database named like *_test123, so never point it at a server with data you want to keep.
+
+default:
+    @just --list
+
+# The single binary, bin/server: it carries the migrations
+build:
+    CGO_ENABLED=0 go build -o bin/server ./cmd/server
+
+# Migrates the database, then serves the app. Migrations run at every start, so there is no separate migrate step
+run:
+    go run ./cmd/server
+
+# The tests, on the server at SCAFFOLD_TEST_DATABASE_URL
+test *args: _test-database-url
+    go test ./... {{ args }}
+
+# After changing the schema in internal/migrations/schema: write the next migration
+migrationgen name: _test-database-url
+    SCAFFOLD_DATABASE_URL="$SCAFFOLD_TEST_DATABASE_URL" go run ./cmd/migrationgen "{{ name }}"
+
+# Whether the migrations match the declarative schema
+schema-check: _test-database-url
+    SCAFFOLD_DATABASE_URL="$SCAFFOLD_TEST_DATABASE_URL" go run ./cmd/migrationgen --check
+
+# After the login package's schema changes (a framework update): copy it into the declarative schema, then migrationgen
+authgen:
+    go run ./cmd/authgen
+
+_test-database-url:
+    @: "${SCAFFOLD_TEST_DATABASE_URL:?set it to a throwaway Postgres server, see the top of the Justfile}"

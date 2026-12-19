@@ -13,6 +13,7 @@ use (
 	./live
 	./mail
 	./migrate
+	./new
 	./pagination
 	./perf
 	./pgtestdb

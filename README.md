@@ -24,6 +24,7 @@ go get github.com/factorialhq/factor/psql
 | `live` | Live pages over SSE: a polling loop per kind of page that renders a topic again only when its data or viewers changed, a fast lane pushing small patches after a commit, parts read only when their generation moved, presence, and session re-checks. See its README |
 | `mail` | Sends email behind one interface: Resend over HTTP when there's a key, otherwise to the log (each send fails, so nothing shows as sent that never left, and messages holding credentials aren't written out). A fake for tests. Errors say whether a send is worth retrying |
 | `migrate` | Numbered SQL migrations, each once and in its own transaction, under an advisory lock; refuses a file renumbered under what already ran. `migrate/migrationgen` writes the next one from a declarative schema with pg-schema-diff |
+| `new` | A command, not a library: `go run github.com/factorialhq/factor/new@<version> <module path> [dir]` makes a new app from Factorial's `scaffold/` (sign-in, orgs, migrations, tests on `pgtestdb`), which the mirror embeds in it. It names the app after its module path (module, imports, `SCAFFOLD_` settings, the `scaffold_app` role) and requires these packages at the version it was run at |
 | `pagination` | Cursor and page request/result contracts |
 | `perf` | Per-request database metrics: a pgx tracer that counts each request's round trips and database time, chi middleware with a `Server-Timing` readout, slow queries and requests logged and handed in batches to the app's `Sink` once a unit of work's transactions end, and an `Observer` that sees every query (local dev). Carries the app's actor as an opaque value |
 | `pgtestdb` | A Postgres database per test, cloned from a migrated template; pid-named so parallel runs don't collide |
@@ -40,6 +41,14 @@ go get github.com/factorialhq/factor/psql
 | `sse` | Zero-copy SSE writer and Datastar `patch-elements` framing |
 | `ui` | Server-rendered components for gomponents and Datastar: modals, toasts, confirm buttons, form modals, fixed-list pickers, click-to-edit text, dropdown menus, tabs, tables, badges, inputs, tooltips, avatars, presence, and `collection`, a filtered, sorted, paginated set of rows on `query` with its content, filter controls, pickers, CSV import and a page's saved-view menu. Tailwind v4; see its README |
 | `web` | What an app's HTTP handlers share: the request (`RequestContext`, generic over the app's session), handler func types and their outputs (HTML read, Datastar write patches, API JSON), the HTML and JSON writers, the names of the request headers a write carries (dry run, refresh scope, success redirect, dialog close), under a prefix the app picks, and a `Refresher` that answers a browser write over SSE: re-renders its page or refresh scope in-process through the app's router, redirects to a same-origin path, patches nav counts. Also the standard handlers over a data function (`Std*`: pages, browser writes, API reads and writes), with the page shell and path params as hooks |
+
+## Starting an app
+
+`new` makes one on these packages, with sign-in, orgs, migrations and tests, named after your module path:
+
+```sh
+go run github.com/factorialhq/factor/new@latest example.com/you/notes
+```
 
 ## Developing
 
