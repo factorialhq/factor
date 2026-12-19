@@ -4,8 +4,9 @@ request signs in as, and in which org (orgs.go: every org-owned table is held to
 security). Routes: /health, sign-in by magic link (login.go, and a local dev sign-in without email), signing up and
 sign-in by password (password_login.go), password links that activate accounts and reset passwords (password_links.go),
 signing up and in with Google when configured (google_login.go), the signed-in home page, the org's notes (notes.go:
-listing, adding, editing and deleting them), and uploading and downloading the org's files (files.go). Expired login
-sessions, magic links and password links are purged in the background (purge.go).
+listing, adding, editing and deleting them, and their API for programs signing in with an API key: api.go), and
+uploading and downloading the org's files (files.go). Expired login sessions, magic links and password links are purged
+in the background (purge.go).
 */
 package app
 
@@ -79,6 +80,8 @@ type App struct {
 	sessions login.Sessions
 	refusals login.Refusals
 	reads    web.Reads[Session, Permission]
+	// apiWrites are the API's write middlewares (api.go)
+	apiWrites web.Writes[Session, Permission, struct{}]
 }
 
 // NewPool connects to cfg's database, each connection's search_path the app's schema
@@ -131,6 +134,7 @@ func Router(cfg config.Config, pool *pgxpool.Pool, mailer mail.Mailer, store sto
 		},
 		WriteError: a.writeError,
 	}
+	a.apiWrites = a.newApiWrites()
 
 	r := chi.NewRouter()
 	r.Use(middleware.Logger)
@@ -142,6 +146,7 @@ func Router(cfg config.Config, pool *pgxpool.Pool, mailer mail.Mailer, store sto
 		a.mountFiles(r)
 	})
 	a.mountLogin(r)
+	a.mountApi(r)
 	return r
 }
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/factorialhq/factor/errs"
 	"github.com/factorialhq/factor/web"
+	"scaffold/internal/model"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -40,26 +41,12 @@ const (
 	NOTE_FORM_MAX = 256 << 10
 )
 
-// Note is one of an org's notes
-type Note struct {
-	Id        uuid.UUID
-	Title     string
-	Body      string
-	CreatedAt time.Time
-}
-
-// NoteCreate is a note to add
-type NoteCreate struct {
-	Title string
-	Body  string
-}
-
-// NoteUpdate replaces note Id's title and body
-type NoteUpdate struct {
-	Id    uuid.UUID
-	Title string
-	Body  string
-}
+// The notes' types, shared with the API (internal/model)
+type (
+	Note       = model.Note
+	NoteCreate = model.NoteCreate
+	NoteUpdate = model.NoteUpdate
+)
 
 // NoteProblem is what's wrong with a note's title and body, "" for nothing
 func NoteProblem(title string, body string) string {
@@ -97,7 +84,17 @@ func collectNotes(rows pgx.Rows, err error) ([]Note, error) {
 
 // NotesList is the session org's latest notes, at most limit, newest first
 func NotesList(s Session, limit int) ([]Note, error) {
-	return collectNotes(s.tx.Query(s.ctx, "select "+NOTE_COLUMNS+" from notes order by created_at desc, id desc limit $1", limit))
+	return NotesListBefore(s, limit, time.Time{}, uuid.Nil)
+}
+
+// NotesListBefore is NotesList of the notes listed after the note created at createdAt with id: all of them when
+// createdAt is zero
+func NotesListBefore(s Session, limit int, createdAt time.Time, id uuid.UUID) ([]Note, error) {
+	if createdAt.IsZero() {
+		return collectNotes(s.tx.Query(s.ctx, "select "+NOTE_COLUMNS+" from notes order by created_at desc, id desc limit $1", limit))
+	}
+	return collectNotes(s.tx.Query(s.ctx, "select "+NOTE_COLUMNS+` from notes where (created_at, id) < ($2, $3)
+		order by created_at desc, id desc limit $1`, limit, createdAt, id))
 }
 
 // NotesGet is the session org's notes with ids, in no particular order: an id that isn't one of them is left out
