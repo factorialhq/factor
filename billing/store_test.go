@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/factorialhq/factor/auth"
 	"github.com/factorialhq/factor/pgtestdb"
 
 	"github.com/aarondl/opt/null"
@@ -19,7 +18,8 @@ import (
 )
 
 // the database these tests share, named by pgtestdb.RunPrefix under this base and kind so a run can sweep what a
-// killed one left behind. It holds auth's tables, which billing_customers references, and schema/'s; each test rolls its
+// killed one left behind. It holds schema/'s tables and a payers table with the
+// foreign key an app would add; each test rolls its
 // transaction back.
 const (
 	runBase = "billing_test"
@@ -27,6 +27,10 @@ const (
 )
 
 var testPool *pgxpool.Pool
+
+// what an app adds in its own schema: whoever it bills, and billing_customers' foreign key to them
+const payersTable = `create table payers(id uuid primary key default uuidv7());
+alter table billing_customers add foreign key (payer_id) references payers(id);`
 
 const jobsTable = `create table jobs(
     id uuid primary key default uuidv7(),
@@ -84,17 +88,15 @@ func runTests(m *testing.M) int {
 		return 1
 	}
 	defer pool.Close()
-	for _, file := range auth.RenderFiles() {
-		if _, err := pool.Exec(ctx, file.Content); err != nil {
-			fmt.Println(file.Name, err)
-			return 1
-		}
-	}
 	for _, file := range RenderFiles() {
 		if _, err := pool.Exec(ctx, file.Content); err != nil {
 			fmt.Println(file.Name, err)
 			return 1
 		}
+	}
+	if _, err := pool.Exec(ctx, payersTable); err != nil {
+		fmt.Println("payers", err)
+		return 1
 	}
 	// jobqueue's table, as its package doc gives it, for the test that runs EventJobKind jobs through a queue
 	if _, err := pool.Exec(ctx, jobsTable); err != nil {
@@ -138,27 +140,29 @@ func noErr(t *testing.T, err error) {
 	}
 }
 
-// user adds a user to be a customer
-func user(t *testing.T, s txSession, email string) uuid.UUID {
+// payer adds a payer to be a customer
+func payer(t *testing.T, s txSession) uuid.UUID {
 	t.Helper()
-	return must(auth.Postgres{}.UsersCreate(s, []auth.UserCreate{{Email: email, Name: email}}))(t)[0].Id
+	var id uuid.UUID
+	noErr(t, s.tx.QueryRow(s.ctx, "insert into payers default values returning id").Scan(&id))
+	return id
 }
 
-// a user has one customer, found by the user or by Stripe's id
+// a payer has one customer, found by the payer or by Stripe's id
 func TestCustomers(t *testing.T) {
 	t.Parallel()
 	s, store := session(t), Postgres{}
-	ada, bob := user(t, s, "ada@example.com"), user(t, s, "bob@example.com")
+	ada, bob := payer(t, s), payer(t, s)
 
-	if _, err := store.CustomerForUser(s, ada); !errors.Is(err, ErrCustomerNotFound) {
+	if _, err := store.CustomerForPayer(s, ada); !errors.Is(err, ErrCustomerNotFound) {
 		t.Fatalf("want ErrCustomerNotFound before checkout, got %v", err)
 	}
 	created := must(store.CreateCustomer(s, ada, "cus_ada"))(t)
-	if created.UserId != ada || created.StripeCustomerId != "cus_ada" || created.Id == uuid.Nil || created.CreatedAt.IsZero() {
+	if created.PayerId != ada || created.StripeCustomerId != "cus_ada" || created.Id == uuid.Nil || created.CreatedAt.IsZero() {
 		t.Fatalf("got %+v", created)
 	}
-	if got := must(store.CustomerForUser(s, ada))(t); got != created {
-		t.Fatalf("by user: got %+v, want %+v", got, created)
+	if got := must(store.CustomerForPayer(s, ada))(t); got != created {
+		t.Fatalf("by payer: got %+v, want %+v", got, created)
 	}
 	if got := must(store.GetByStripeId(s, "cus_ada"))(t); got != created {
 		t.Fatalf("by Stripe id: got %+v, want %+v", got, created)
@@ -166,27 +170,27 @@ func TestCustomers(t *testing.T) {
 	if _, err := store.GetByStripeId(s, "cus_nobody"); !errors.Is(err, ErrCustomerNotFound) {
 		t.Fatalf("want ErrCustomerNotFound for an unknown Stripe id, got %v", err)
 	}
-	if _, err := store.CustomerForUser(s, bob); !errors.Is(err, ErrCustomerNotFound) {
-		t.Fatalf("want ErrCustomerNotFound for another user, got %v", err)
+	if _, err := store.CustomerForPayer(s, bob); !errors.Is(err, ErrCustomerNotFound) {
+		t.Fatalf("want ErrCustomerNotFound for another payer, got %v", err)
 	}
 
 	// a double click: the second finds the first, and the caller's transaction carries on
 	if got := must(store.CreateCustomer(s, ada, "cus_other"))(t); got != created {
-		t.Fatalf("second customer for a user: got %+v, want the first %+v", got, created)
+		t.Fatalf("second customer for a payer: got %+v, want the first %+v", got, created)
 	}
 	if _, err := store.GetByStripeId(s, "cus_other"); !errors.Is(err, ErrCustomerNotFound) {
 		t.Fatalf("want the second Stripe id not stored, got %v", err)
 	}
 
-	refused := func(what string, userId uuid.UUID, stripeId string) {
+	refused := func(what string, payerId uuid.UUID, stripeId string) {
 		t.Helper()
-		if _, err := store.CreateCustomer(s, userId, stripeId); err == nil {
+		if _, err := store.CreateCustomer(s, payerId, stripeId); err == nil {
 			t.Fatalf("%s: want it refused", what)
 		}
 	}
 	savepoint(t, s, func() { refused("Stripe id taken", bob, "cus_ada") })
 	savepoint(t, s, func() { refused("empty Stripe id", bob, "") })
-	savepoint(t, s, func() { refused("unknown user", uuid.New(), "cus_ghost") })
+	savepoint(t, s, func() { refused("unknown payer", uuid.New(), "cus_ghost") })
 }
 
 // savepoint runs f in a savepoint rolled back after, so a statement f expects to fail doesn't abort the test's
@@ -347,100 +351,77 @@ func TestEventRedeliveryWaitsForProcessing(t *testing.T) {
 	}
 }
 
-// a subscription is stored once per Stripe id, each event overwriting it unless it's older than the stored one
+// a subscription is stored once per Stripe id, each read of Stripe overwriting it unless it started before the stored one's
 func TestUpsertSubscription(t *testing.T) {
 	t.Parallel()
 	s, store := session(t), Postgres{}
-	customer := must(store.CreateCustomer(s, user(t, s, "sub@example.com"), "cus_sub"))(t)
+	customer := must(store.CreateCustomer(s, payer(t, s), "cus_sub"))(t)
 	periodEnd := time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC)
-	eventAt := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	readAt := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 
 	created := must(store.UpsertSubscription(s, SubscriptionUpsert{CustomerId: customer.Id, StripeSubscriptionId: "sub_1",
-		Status: "active", StripePriceId: "price_monthly", CurrentPeriodEnd: periodEnd, StripeUpdatedAt: eventAt}))(t)
+		Status: "active", StripePriceId: "price_monthly", CurrentPeriodEnd: periodEnd, ReadAt: readAt}))(t)
 	if created.Id == uuid.Nil || created.CustomerId != customer.Id || created.Status != "active" || created.StripePriceId != "price_monthly" ||
-		!created.CurrentPeriodEnd.Equal(periodEnd) || created.CancelAtPeriodEnd || !created.StripeUpdatedAt.Equal(eventAt) {
+		!created.CurrentPeriodEnd.Equal(periodEnd) || created.CancelAtPeriodEnd || !created.ReadAt.Equal(readAt) {
 		t.Fatalf("got %+v", created)
 	}
 
 	updated := must(store.UpsertSubscription(s, SubscriptionUpsert{CustomerId: customer.Id, StripeSubscriptionId: "sub_1",
 		Status: "past_due", StripePriceId: "price_yearly", CurrentPeriodEnd: periodEnd.AddDate(1, 0, 0), CancelAtPeriodEnd: true,
-		StripeUpdatedAt: eventAt.Add(time.Minute)}))(t)
+		ReadAt: readAt.Add(time.Minute)}))(t)
 	if updated.Id != created.Id || updated.Status != "past_due" || updated.StripePriceId != "price_yearly" ||
 		!updated.CurrentPeriodEnd.Equal(periodEnd.AddDate(1, 0, 0)) || !updated.CancelAtPeriodEnd {
 		t.Fatalf("want the same subscription overwritten, got %+v", updated)
 	}
 
 	canceled := must(store.UpsertSubscription(s, SubscriptionUpsert{CustomerId: customer.Id, StripeSubscriptionId: "sub_1",
-		Status: "canceled", StripePriceId: "price_yearly", CurrentPeriodEnd: periodEnd, StripeUpdatedAt: eventAt.Add(time.Hour)}))(t)
+		Status: "canceled", StripePriceId: "price_yearly", CurrentPeriodEnd: periodEnd, ReadAt: readAt.Add(time.Hour)}))(t)
 	if canceled.Status != "canceled" {
 		t.Fatalf("want it canceled, got %+v", canceled)
 	}
-	// an update made before the delete, arriving after it, doesn't revive it
+	// a read that started before the stored one's, finishing after it, doesn't revive it
 	late := must(store.UpsertSubscription(s, SubscriptionUpsert{CustomerId: customer.Id, StripeSubscriptionId: "sub_1",
-		Status: "active", StripePriceId: "price_monthly", CurrentPeriodEnd: periodEnd, StripeUpdatedAt: eventAt.Add(30 * time.Minute)}))(t)
+		Status: "active", StripePriceId: "price_monthly", CurrentPeriodEnd: periodEnd, ReadAt: readAt.Add(time.Hour - time.Microsecond)}))(t)
 	if late != canceled {
-		t.Fatalf("want a stale event to leave the stored subscription %+v, got %+v", canceled, late)
-	}
-	// event times are whole seconds: one from the same second doesn't move a canceled subscription out of canceled
-	sameSecond := must(store.UpsertSubscription(s, SubscriptionUpsert{CustomerId: customer.Id, StripeSubscriptionId: "sub_1",
-		Status: "active", StripePriceId: "price_monthly", CurrentPeriodEnd: periodEnd, StripeUpdatedAt: eventAt.Add(time.Hour)}))(t)
-	if sameSecond != canceled {
-		t.Fatalf("want a same-second event to leave the canceled subscription %+v, got %+v", canceled, sameSecond)
+		t.Fatalf("want an older read to leave the stored subscription %+v, got %+v", canceled, late)
 	}
 	var count int
 	if err := s.tx.QueryRow(s.ctx, "select count(*) from billing_subscriptions where customer_id = $1", customer.Id).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("want one subscription, got %d %v", count, err)
 	}
 
-	// but one from the same second as a subscription that isn't terminal applies
-	must(store.UpsertSubscription(s, SubscriptionUpsert{CustomerId: customer.Id, StripeSubscriptionId: "sub_3",
-		Status: "incomplete", StripePriceId: "price_monthly", CurrentPeriodEnd: periodEnd, StripeUpdatedAt: eventAt}))(t)
-	same := must(store.UpsertSubscription(s, SubscriptionUpsert{CustomerId: customer.Id, StripeSubscriptionId: "sub_3",
-		Status: "active", StripePriceId: "price_monthly", CurrentPeriodEnd: periodEnd, StripeUpdatedAt: eventAt}))(t)
-	if same.Status != "active" {
-		t.Fatalf("want a same-second event applied to a subscription that isn't terminal, got %+v", same)
-	}
-	// Checkout's created (incomplete) arriving after its same-second updated (active) doesn't undo the payment
-	active := must(store.UpsertSubscription(s, SubscriptionUpsert{CustomerId: customer.Id, StripeSubscriptionId: "sub_4",
-		Status: "active", StripePriceId: "price_monthly", CurrentPeriodEnd: periodEnd, StripeUpdatedAt: eventAt}))(t)
-	lateCreated := must(store.UpsertSubscription(s, SubscriptionUpsert{CustomerId: customer.Id, StripeSubscriptionId: "sub_4",
-		Status: "incomplete", StripePriceId: "price_monthly", CurrentPeriodEnd: periodEnd, StripeUpdatedAt: eventAt}))(t)
-	if lateCreated != active {
-		t.Fatalf("want a same-second incomplete to leave the active subscription %+v, got %+v", active, lateCreated)
-	}
-
 	if _, err := store.UpsertSubscription(s, SubscriptionUpsert{CustomerId: uuid.New(), StripeSubscriptionId: "sub_2",
-		Status: "active", StripePriceId: "price_monthly", CurrentPeriodEnd: periodEnd, StripeUpdatedAt: eventAt}); err == nil {
+		Status: "active", StripePriceId: "price_monthly", CurrentPeriodEnd: periodEnd, ReadAt: readAt}); err == nil {
 		t.Fatal("want a subscription of an unknown customer refused")
 	}
 }
 
-// a user's subscriptions are their customer's, in any status, the latest period end first; none without a customer
-func TestSubscriptionsForUser(t *testing.T) {
+// a payer's subscriptions are their customer's, in any status, the latest period end first; none without a customer
+func TestSubscriptionsForPayer(t *testing.T) {
 	t.Parallel()
 	s, store := session(t), Postgres{}
-	ada, bob, carol := user(t, s, "subs-ada@example.com"), user(t, s, "subs-bob@example.com"), user(t, s, "subs-carol@example.com")
+	ada, bob, carol := payer(t, s), payer(t, s), payer(t, s)
 	adaCustomer := must(store.CreateCustomer(s, ada, "cus_subs_ada"))(t)
 	bobCustomer := must(store.CreateCustomer(s, bob, "cus_subs_bob"))(t)
 	periodEnd := time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC)
-	eventAt := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	readAt := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 	upsert := func(customerId uuid.UUID, stripeId, status string, end time.Time) Subscription {
 		t.Helper()
 		return must(store.UpsertSubscription(s, SubscriptionUpsert{CustomerId: customerId, StripeSubscriptionId: stripeId,
-			Status: status, StripePriceId: "price_monthly", CurrentPeriodEnd: end, StripeUpdatedAt: eventAt}))(t)
+			Status: status, StripePriceId: "price_monthly", CurrentPeriodEnd: end, ReadAt: readAt}))(t)
 	}
 	old := upsert(adaCustomer.Id, "sub_subs_old", "canceled", periodEnd.AddDate(0, -1, 0))
 	current := upsert(adaCustomer.Id, "sub_subs_current", "active", periodEnd)
 	upsert(bobCustomer.Id, "sub_subs_bob", "active", periodEnd)
 
-	got := must(store.SubscriptionsForUser(s, ada))(t)
+	got := must(store.SubscriptionsForPayer(s, ada))(t)
 	if len(got) != 2 || got[0] != current || got[1] != old {
 		t.Fatalf("got %+v, want %+v then %+v", got, current, old)
 	}
-	if got := must(store.SubscriptionsForUser(s, carol))(t); len(got) != 0 {
-		t.Fatalf("want none for a user without a customer, got %+v", got)
+	if got := must(store.SubscriptionsForPayer(s, carol))(t); len(got) != 0 {
+		t.Fatalf("want none for a payer without a customer, got %+v", got)
 	}
-	if got := must(store.SubscriptionsForUser(s, uuid.New()))(t); len(got) != 0 {
-		t.Fatalf("want none for an unknown user, got %+v", got)
+	if got := must(store.SubscriptionsForPayer(s, uuid.New()))(t); len(got) != 0 {
+		t.Fatalf("want none for an unknown payer, got %+v", got)
 	}
 }

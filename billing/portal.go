@@ -12,18 +12,18 @@ import (
 )
 
 /*
-CreatePortalSession starts a Stripe customer portal session for user userId, where they change plans, update their
-card and cancel, and returns its URL, which the user is sent to. Stripe sends them back to returnURL (required, an
-absolute http or https URL) when they leave. The session is for the user's stored Stripe customer: one who never checked out has none, and gets
-ErrCustomerNotFound, as a portal for a new customer would show nothing to manage. What they change there reaches
-billing_subscriptions through Stripe's webhook events, as checkout's do.
+CreatePortalSession starts a Stripe customer portal session for payer payerId, where they change plans, update their
+card and cancel, and returns its URL, which the person paying is sent to. Stripe sends them back to returnURL (required,
+an absolute http or https URL) when they leave. The session is for the payer's stored Stripe customer: one who never
+checked out has none, and gets ErrCustomerNotFound, as a portal for a new customer would show nothing to manage. What
+they change there reaches billing_subscriptions through Stripe's webhook events, as checkout's do.
 */
-func (c Client) CreatePortalSession(ctx context.Context, userId uuid.UUID, returnURL string) (string, error) {
+func (c Client) CreatePortalSession(ctx context.Context, payerId uuid.UUID, returnURL string) (string, error) {
 	if !absoluteURL(returnURL) {
 		return "", fmt.Errorf("billing: a portal session needs an absolute return URL, got %q", returnURL)
 	}
 	customer, err := pgtx.Run(ctx, c.Pool, false, func(tx pgx.Tx) (Customer, error) {
-		return c.Store.CustomerForUser(txSession{ctx, tx}, userId)
+		return c.Store.CustomerForPayer(txSession{ctx, tx}, payerId)
 	}, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return "", err

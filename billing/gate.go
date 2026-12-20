@@ -20,10 +20,10 @@ DefaultAccessStatuses are the Stripe subscription statuses Gate lets through whe
   - past_due: a renewal payment failed and Stripe is retrying it, so access doesn't end at the first declined card. It
     ends when Stripe moves the subscription on to canceled or unpaid after its last retry, which it does only when the
     Stripe account's failed-payment setting says so: set it to cancel the subscription or mark it unpaid, as its other
-    choice leaves the subscription past_due, and Gate would let a user who never pays through for good.
+    choice leaves the subscription past_due, and Gate would let a payer who never pays through for good.
 
-Not: incomplete (the first payment hasn't gone through), incomplete_expired, unpaid, paused (a trial that ended without a
-payment method) and canceled. A subscription set to cancel at its period end stays active until then, and Stripe
+Not: incomplete (the first payment hasn't gone through), incomplete_expired, unpaid, paused (a trial that ended without
+a payment method) and canceled. A subscription set to cancel at its period end stays active until then, and Stripe
 cancels it at that end, so Gate goes by the status and doesn't look at dates. That holds as long as Stripe's events get
 applied: one ending a subscription that never is (its billing_events row FAILED, or the webhook endpoint disabled)
 leaves the access it should have ended, so an app should alert on FAILED billing events.
@@ -34,9 +34,9 @@ var DefaultAccessStatuses = []string{"active", "trialing", "past_due"}
 type Denial string
 
 const (
-	// DeniedNoUser is a request UserId found no user for: not logged in
-	DeniedNoUser Denial = "NO_USER"
-	// DeniedNoSubscription is a user without a subscription that grants access
+	// DeniedNoPayer is a request PayerId found no payer for: not logged in, or in no org when orgs pay
+	DeniedNoPayer Denial = "NO_PAYER"
+	// DeniedNoSubscription is a payer without a subscription that grants access
 	DeniedNoSubscription Denial = "NO_SUBSCRIPTION"
 )
 
@@ -45,8 +45,8 @@ type Access struct {
 	// Statuses are the Stripe statuses that grant access; nil is DefaultAccessStatuses
 	Statuses []string
 	// PriceIds are the Stripe prices that do, matched against the subscription's first item; nil is any price, only right
-	// for an app where every subscription buys the same access. One selling several plans or add-ons lists those that open
-	// the route, old prices with subscribers still on them included.
+	// for an app where every subscription buys the same access. One selling several plans or add-ons lists those that
+	// open the route, old prices with subscribers still on them included.
 	PriceIds []string
 }
 
@@ -59,14 +59,14 @@ func (a Access) grants(s Subscription) bool {
 }
 
 /*
-Gate is middleware that lets a request through only when its user has a subscription that grants Access, as
-billing_subscriptions has it: the webhook events Stripe sent, never a Stripe call. It reads in a read-only transaction of
-its own and releases the connection before the next handler runs, so it goes before an app's read and write middlewares
-(pkg/web's), which open theirs: wrap the route's handler, or add Middleware to a router group. Pool, Store, UserId and
-Denied are required.
+Gate is middleware that lets a request through only when its payer has a subscription that grants Access, as
+billing_subscriptions has it: the webhook events Stripe sent, never a Stripe call. It reads in a read-only transaction
+of its own and releases the connection before the next handler runs, so it goes before an app's read and write
+middlewares (pkg/web's), which open theirs: wrap the route's handler, or add Middleware to a router group. Pool, Store,
+PayerId and Denied are required.
 
-Gate costs its own connection and its own user lookup in UserId. A route under pkg/web's Reads or Writes can gate in
-their Authorize instead, with HasAccess on the session and user it already has, in the transaction the read already
+Gate costs its own connection and its own payer lookup in PayerId. A route under pkg/web's Reads or Writes can gate in
+their Authorize instead, with HasAccess on the session and payer it already has, in the transaction the read already
 holds.
 
 Checkout's SuccessURL must be a page Gate doesn't cover: Stripe sends the user there before its webhook events have
@@ -76,24 +76,25 @@ Allows, say) and then sends them on.
 type Gate struct {
 	Pool  *pgxpool.Pool
 	Store Store
-	// UserId is the request's user, false when it has none (not logged in). It runs before Gate's transaction, so one
-	// that looks the user up in the database holds its connection only while it runs. A lookup that failed returns its
-	// error, for Error to answer: false would treat someone logged in as if they weren't.
-	UserId func(r *http.Request) (uuid.UUID, bool, error)
+	// PayerId is who pays for the request: its user, or the org it works in. False when it has none (not logged in). It
+	// runs before Gate's transaction, so one that looks the payer up in the database holds its connection only while it
+	// runs. A lookup that failed returns its error, for Error to answer: false would treat someone logged in as if they
+	// weren't.
+	PayerId func(r *http.Request) (uuid.UUID, bool, error)
 	// Access is what subscription opens the gate; the zero value is any in DefaultAccessStatuses, whatever its price
 	Access Access
-	// Denied answers a request Gate refused, and why: a redirect to login for DeniedNoUser, or to the app's plans for
+	// Denied answers a request Gate refused, and why: a redirect to login for DeniedNoPayer, or to the app's plans for
 	// DeniedNoSubscription, say
 	Denied func(w http.ResponseWriter, r *http.Request, why Denial)
-	// Error answers a request whose user or subscriptions couldn't be read; nil answers 500
+	// Error answers a request whose payer or subscriptions couldn't be read; nil answers 500
 	Error func(w http.ResponseWriter, r *http.Request, err error)
 }
 
 // Middleware wraps next in the gate, for a router's Use or around one handler. It panics when a required field is
 // missing, so a misconfigured gate fails when routes are built, not on a request.
 func (g Gate) Middleware(next http.Handler) http.Handler {
-	if g.Pool == nil || g.Store == nil || g.UserId == nil || g.Denied == nil {
-		panic("billing: Gate needs a Pool, a Store, UserId and Denied")
+	if g.Pool == nil || g.Store == nil || g.PayerId == nil || g.Denied == nil {
+		panic("billing: Gate needs a Pool, a Store, PayerId and Denied")
 	}
 	failed := func(w http.ResponseWriter, r *http.Request, err error) {
 		if g.Error != nil {
@@ -103,16 +104,16 @@ func (g Gate) Middleware(next http.Handler) http.Handler {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		userId, ok, err := g.UserId(r)
+		payerId, ok, err := g.PayerId(r)
 		if err != nil {
 			failed(w, r, err)
 			return
 		}
 		if !ok {
-			g.Denied(w, r, DeniedNoUser)
+			g.Denied(w, r, DeniedNoPayer)
 			return
 		}
-		allowed, err := g.Allows(r.Context(), userId)
+		allowed, err := g.Allows(r.Context(), payerId)
 		if err != nil {
 			failed(w, r, err)
 			return
@@ -125,20 +126,20 @@ func (g Gate) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// Allows is whether user userId has a subscription that opens the gate, read in a read-only transaction of its own
-func (g Gate) Allows(ctx context.Context, userId uuid.UUID) (bool, error) {
+// Allows is whether payer payerId has a subscription that opens the gate, read in a read-only transaction of its own
+func (g Gate) Allows(ctx context.Context, payerId uuid.UUID) (bool, error) {
 	return pgtx.Run(ctx, g.Pool, false, func(tx pgx.Tx) (bool, error) {
-		return HasAccess(txSession{ctx, tx}, g.Store, userId, g.Access)
+		return HasAccess(txSession{ctx, tx}, g.Store, payerId, g.Access)
 	}, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 }
 
 /*
-HasAccess is whether user userId has a subscription that grants access, read from store in session's transaction: Gate's
-decision, for an app that gates inside a transaction it already holds, as in pkg/web's Authorize, rather than with
-Gate's own.
+HasAccess is whether payer payerId has a subscription that grants access, read from store in session's transaction:
+Gate's decision, for an app that gates inside a transaction it already holds, as in pkg/web's Authorize, rather than
+with Gate's own.
 */
-func HasAccess(session psql.Session, store Store, userId uuid.UUID, access Access) (bool, error) {
-	subscriptions, err := store.SubscriptionsForUser(session, userId)
+func HasAccess(session psql.Session, store Store, payerId uuid.UUID, access Access) (bool, error) {
+	subscriptions, err := store.SubscriptionsForPayer(session, payerId)
 	if err != nil {
 		return false, err
 	}

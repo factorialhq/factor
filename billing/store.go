@@ -16,12 +16,15 @@ var (
 	ErrCustomerNotFound = errors.New("billing: customer not found")
 	// ErrEventNotFound is a webhook event never stored
 	ErrEventNotFound = errors.New("billing: event not found")
+	// ErrSubscriptionNotFound is a subscription the payer doesn't have, or that has ended
+	ErrSubscriptionNotFound = errors.New("billing: subscription not found")
 )
 
-// Customer is a billing_customers row: user UserId's Stripe customer
+// Customer is a billing_customers row: payer PayerId's Stripe customer. A payer is whoever the app bills, a user
+// or an org, by an id of the app's choosing.
 type Customer struct {
 	Id               uuid.UUID `db:"id"`
-	UserId           uuid.UUID `db:"user_id"`
+	PayerId          uuid.UUID `db:"payer_id"`
 	StripeCustomerId string    `db:"stripe_customer_id"`
 	CreatedAt        time.Time `db:"created_at"`
 }
@@ -65,35 +68,39 @@ type Event struct {
 	Type          string          `db:"type"`
 	Payload       json.RawMessage `db:"payload"`
 	Status        EventStatus     `db:"status"`
+	// ReadAt is when LockEvent read it, by the database's clock: a read of Stripe made after it sees what the event did
+	ReadAt time.Time `db:"read_at"`
 }
 
-// Subscription is a billing_subscriptions row, as Stripe last reported it
+// Subscription is a billing_subscriptions row, as last read from Stripe
 type Subscription struct {
 	Id                   uuid.UUID `db:"id"`
 	CustomerId           uuid.UUID `db:"customer_id"`
 	StripeSubscriptionId string    `db:"stripe_subscription_id"`
 	// Stripe's own status: active, trialing, past_due, canceled, ...
-	Status            string    `db:"status"`
-	StripePriceId     string    `db:"stripe_price_id"`
+	Status        string `db:"status"`
+	StripePriceId string `db:"stripe_price_id"`
+	// how many of the price it pays for; 0 for a metered one, which has no quantity
+	Seats             int64     `db:"seats"`
 	CurrentPeriodEnd  time.Time `db:"current_period_end"`
 	CancelAtPeriodEnd bool      `db:"cancel_at_period_end"`
-	// when Stripe made the event the row was copied from
-	StripeUpdatedAt time.Time `db:"stripe_updated_at"`
-	UpdatedAt       time.Time `db:"updated_at"`
+	// when the read of Stripe the row was copied from started
+	ReadAt    time.Time `db:"read_at"`
+	UpdatedAt time.Time `db:"updated_at"`
 }
 
-// SubscriptionUpsert is a subscription as a Stripe event reports it
+// SubscriptionUpsert is a subscription as read from Stripe
 type SubscriptionUpsert struct {
 	CustomerId           uuid.UUID
 	StripeSubscriptionId string
 	Status               string
 	StripePriceId        string
+	Seats                int64
 	CurrentPeriodEnd     time.Time
 	CancelAtPeriodEnd    bool
-	// StripeUpdatedAt is when Stripe made the event reporting it (the event's created, whole seconds). Older than the
-	// stored one leaves the stored one; the same second leaves it only when it's canceled or incomplete_expired, or
-	// this one is incomplete and it isn't.
-	StripeUpdatedAt time.Time
+	// ReadAt is when the read of Stripe started, by the database's clock (Event.ReadAt). Older than the stored one's
+	// leaves the stored one.
+	ReadAt time.Time
 }
 
 /*
@@ -101,11 +108,11 @@ Store is what billing needs from customers, webhook events and subscriptions. Ev
 session (its transaction) and never commits.
 */
 type Store interface {
-	// CustomerForUser is user userId's customer, or ErrCustomerNotFound
-	CustomerForUser(session psql.Session, userId uuid.UUID) (Customer, error)
-	// CreateCustomer stores the Stripe customer made for user userId. A user has one: when they already do (a double
+	// CustomerForPayer is payer payerId's customer, or ErrCustomerNotFound
+	CustomerForPayer(session psql.Session, payerId uuid.UUID) (Customer, error)
+	// CreateCustomer stores the Stripe customer made for payer payerId. A payer has one: when they already do (a double
 	// click), it's returned unchanged and stripeCustomerId isn't stored.
-	CreateCustomer(session psql.Session, userId uuid.UUID, stripeCustomerId string) (Customer, error)
+	CreateCustomer(session psql.Session, payerId uuid.UUID, stripeCustomerId string) (Customer, error)
 	// GetByStripeId is the customer with Stripe's id stripeCustomerId, or ErrCustomerNotFound
 	GetByStripeId(session psql.Session, stripeCustomerId string) (Customer, error)
 
@@ -114,11 +121,11 @@ type Store interface {
 	// locks the event's row until the session's transaction ends, and a redelivery waits for that. A caller that
 	// processes the event as it stores it must insert, process and MarkEvent in one transaction: then a redelivery sees
 	// how the first one's processing ended instead of processing it at the same time. (WebhookHandler doesn't process:
-	// it stores the event and queues a job in one short transaction.) Two rules follow, since the lock is held throughout:
-	//   - run processing in a savepoint, and on its error roll back to the savepoint, then MarkEvent FAILED and commit.
-	//     Returning the error instead rolls back the whole transaction, the event row and FAILED mark with it.
-	//   - make no Stripe API calls inside it: everything processing needs is in the event's payload, and a slow call
-	//     would hold the lock (and a connection) while redeliveries queue behind it.
+	// it stores the event and queues a job in one short transaction.) Two rules follow, since the lock is held
+	// throughout: - run processing in a savepoint, and on its error roll back to the savepoint, then MarkEvent FAILED
+	// and commit. Returning the error instead rolls back the whole transaction, the event row and FAILED mark with it.
+	// - make no Stripe API calls inside it: a slow call would hold the lock (and a connection) while redeliveries queue
+	// behind it. Read from Stripe before the transaction, as ProcessEvent does.
 	InsertEvent(session psql.Session, event EventInsert) (InsertedEvent, error)
 	// MarkEvent sets the status of event stripeEventId: PROCESSED or FAILED stamp processed_at, and FAILED keeps
 	// errorMessage (required) as last_error; RECEIVED puts it back to unprocessed. ErrEventNotFound when it was never
@@ -129,15 +136,12 @@ type Store interface {
 	// session's transaction ends, as InsertEvent does: a redelivery waits for the processing holding it.
 	LockEvent(session psql.Session, id uuid.UUID) (Event, error)
 
-	// UpsertSubscription stores a subscription, or overwrites the one with its Stripe id unless that one came from a
-	// later Stripe event (StripeUpdatedAt), and returns the stored one. Event times are whole seconds: an event from the
-	// same second as the stored one overwrites it, except one that's canceled or incomplete_expired (terminal), so a
-	// same-second update arriving after the delete doesn't revive it, and except an incomplete one when the stored one
-	// isn't, so Checkout's same-second created (incomplete) arriving after its updated (active) doesn't undo the payment.
+	// UpsertSubscription stores a subscription, or overwrites the one with its Stripe id unless that one's read of Stripe
+	// started later (ReadAt), and returns the stored one. So the last read to start wins, whichever finishes last.
 	UpsertSubscription(session psql.Session, subscription SubscriptionUpsert) (Subscription, error)
-	// SubscriptionsForUser is every subscription of user userId's customer, in any status, the latest period end first.
-	// None when the user has no customer.
-	SubscriptionsForUser(session psql.Session, userId uuid.UUID) ([]Subscription, error)
+	// SubscriptionsForPayer is every subscription of payer payerId's customer, in any status, the latest period end
+	// first. None when the payer has no customer.
+	SubscriptionsForPayer(session psql.Session, payerId uuid.UUID) ([]Subscription, error)
 }
 
 // Postgres is the Store on the tables of schema/, found through the connection's search_path
@@ -152,10 +156,10 @@ const (
 )
 
 var (
-	customerColumns     = []string{"id", "user_id", "stripe_customer_id", "created_at"}
-	eventColumns        = []string{"id", "stripe_event_id", "type", "payload", "status"}
-	subscriptionColumns = []string{"id", "customer_id", "stripe_subscription_id", "status", "stripe_price_id", "current_period_end",
-		"cancel_at_period_end", "stripe_updated_at", "updated_at"}
+	customerColumns     = []string{"id", "payer_id", "stripe_customer_id", "created_at"}
+	eventColumns        = []string{"id", "stripe_event_id", "type", "payload", "status", "clock_timestamp() as read_at"}
+	subscriptionColumns = []string{"id", "customer_id", "stripe_subscription_id", "status", "stripe_price_id", "seats",
+		"current_period_end", "cancel_at_period_end", "read_at", "updated_at"}
 )
 
 func raws(names []string) []psql.Expr {
@@ -169,11 +173,7 @@ func raws(names []string) []psql.Expr {
 var now = psql.Raw("now()")
 
 // terminalStatuses are the Stripe subscription statuses a subscription never leaves
-var terminalStatuses = []psql.Expr{psql.Arg("canceled"), psql.Arg("incomplete_expired")}
-
-// incomplete is a new subscription's first status, before its first payment: a same-second event never moves one back
-// to it
-const incomplete = "incomplete"
+var terminalStatuses = []string{"canceled", "incomplete_expired"}
 
 func customerWhere(session psql.Session, where psql.Expr) (Customer, error) {
 	customers, err := psql.Scan[Customer](session, psql.Select(raws(customerColumns)...).From(psql.Raw(customersTable)).Where(where))
@@ -186,19 +186,19 @@ func customerWhere(session psql.Session, where psql.Expr) (Customer, error) {
 	return customers[0], nil
 }
 
-func (Postgres) CustomerForUser(session psql.Session, userId uuid.UUID) (Customer, error) {
-	return customerWhere(session, psql.Raw("user_id").EQ(psql.Arg(userId)))
+func (Postgres) CustomerForPayer(session psql.Session, payerId uuid.UUID) (Customer, error) {
+	return customerWhere(session, psql.Raw("payer_id").EQ(psql.Arg(payerId)))
 }
 
 func (Postgres) GetByStripeId(session psql.Session, stripeCustomerId string) (Customer, error) {
 	return customerWhere(session, psql.Raw("stripe_customer_id").EQ(psql.Arg(stripeCustomerId)))
 }
 
-func (Postgres) CreateCustomer(session psql.Session, userId uuid.UUID, stripeCustomerId string) (Customer, error) {
+func (Postgres) CreateCustomer(session psql.Session, payerId uuid.UUID, stripeCustomerId string) (Customer, error) {
 	// on conflict do nothing, so a double click finds the first one instead of aborting the caller's transaction
-	created, err := psql.Scan[Customer](session, psql.Insert(customersTable, "user_id", "stripe_customer_id").
-		Values(psql.Tuple(psql.Arg(userId), psql.Arg(stripeCustomerId))).
-		OnConflict("user_id").DoNothing().
+	created, err := psql.Scan[Customer](session, psql.Insert(customersTable, "payer_id", "stripe_customer_id").
+		Values(psql.Tuple(psql.Arg(payerId), psql.Arg(stripeCustomerId))).
+		OnConflict("payer_id").DoNothing().
 		Returning(raws(customerColumns)...))
 	if err != nil {
 		return Customer{}, err
@@ -206,7 +206,7 @@ func (Postgres) CreateCustomer(session psql.Session, userId uuid.UUID, stripeCus
 	if len(created) == 1 {
 		return created[0], nil
 	}
-	return Postgres{}.CustomerForUser(session, userId)
+	return Postgres{}.CustomerForPayer(session, payerId)
 }
 
 func (Postgres) InsertEvent(session psql.Session, event EventInsert) (InsertedEvent, error) {
@@ -278,28 +278,15 @@ func (Postgres) LockEvent(session psql.Session, id uuid.UUID) (Event, error) {
 func (Postgres) UpsertSubscription(session psql.Session, subscription SubscriptionUpsert) (Subscription, error) {
 	stored := func(column string) psql.SetClause { return psql.Set(column, psql.QI("excluded", column)) }
 	upserted, err := psql.Scan[Subscription](session, psql.Insert(subscriptionsTable, "customer_id", "stripe_subscription_id",
-		"status", "stripe_price_id", "current_period_end", "cancel_at_period_end", "stripe_updated_at").
+		"status", "stripe_price_id", "seats", "current_period_end", "cancel_at_period_end", "read_at").
 		Values(psql.Tuple(psql.Arg(subscription.CustomerId), psql.Arg(subscription.StripeSubscriptionId), psql.Arg(subscription.Status),
-			psql.Arg(subscription.StripePriceId), psql.Arg(subscription.CurrentPeriodEnd), psql.Arg(subscription.CancelAtPeriodEnd),
-			psql.Arg(subscription.StripeUpdatedAt))).
+			psql.Arg(subscription.StripePriceId), psql.Arg(subscription.Seats), psql.Arg(subscription.CurrentPeriodEnd),
+			psql.Arg(subscription.CancelAtPeriodEnd), psql.Arg(subscription.ReadAt))).
 		OnConflict("stripe_subscription_id").
-		Update(stored("customer_id"), stored("status"), stored("stripe_price_id"), stored("current_period_end"),
-			stored("cancel_at_period_end"), stored("stripe_updated_at"), psql.Set("updated_at", now)).
-		// Stripe sends events out of order: one older than the stored row's is stale, so it leaves the row. Event times
-		// are whole seconds, so one from the same second as the stored row's applies unless it would move the row
-		// backwards: out of a terminal status, or back to incomplete from another status (Checkout's
-		// subscription.created=incomplete and .updated=active share a second and can arrive in either order).
-		Where(psql.Or(
-			psql.QI(subscriptionsTable, "stripe_updated_at").LT(psql.QI("excluded", "stripe_updated_at")),
-			psql.And(
-				psql.QI(subscriptionsTable, "stripe_updated_at").EQ(psql.QI("excluded", "stripe_updated_at")),
-				psql.QI(subscriptionsTable, "status").NotIn(terminalStatuses...),
-				psql.Or(
-					psql.QI("excluded", "status").NEQ(psql.Arg(incomplete)),
-					psql.QI(subscriptionsTable, "status").EQ(psql.Arg(incomplete)),
-				),
-			),
-		)).
+		Update(stored("customer_id"), stored("status"), stored("stripe_price_id"), stored("seats"), stored("current_period_end"),
+			stored("cancel_at_period_end"), stored("read_at"), psql.Set("updated_at", now)).
+		// two events' reads of Stripe can finish out of order: one that started before the stored one may have seen less
+		Where(psql.QI(subscriptionsTable, "read_at").LTE(psql.QI("excluded", "read_at"))).
 		Returning(raws(subscriptionColumns)...))
 	if err != nil {
 		return Subscription{}, err
@@ -311,15 +298,15 @@ func (Postgres) UpsertSubscription(session psql.Session, subscription Subscripti
 		Where(psql.Raw("stripe_subscription_id").EQ(psql.Arg(subscription.StripeSubscriptionId))))
 }
 
-func (Postgres) SubscriptionsForUser(session psql.Session, userId uuid.UUID) ([]Subscription, error) {
+func (Postgres) SubscriptionsForPayer(session psql.Session, payerId uuid.UUID) ([]Subscription, error) {
 	cols := make([]psql.Expr, len(subscriptionColumns))
 	for i, name := range subscriptionColumns {
 		cols[i] = psql.QI(subscriptionsTable, name)
 	}
-	// billing_customers' unique user_id and billing_subscriptions' customer_id index make this two index lookups
+	// billing_customers' unique payer_id and billing_subscriptions' customer_id index make this two index lookups
 	return psql.Scan[Subscription](session, psql.Select(cols...).From(psql.Raw(subscriptionsTable)).
 		Join(psql.Raw(customersTable)).On(psql.QI(customersTable, "id").EQ(psql.QI(subscriptionsTable, "customer_id"))).
-		Where(psql.QI(customersTable, "user_id").EQ(psql.Arg(userId))).
+		Where(psql.QI(customersTable, "payer_id").EQ(psql.Arg(payerId))).
 		OrderBy(psql.Order{Expr: psql.QI(subscriptionsTable, "current_period_end"), Desc: true},
 			psql.Order{Expr: psql.QI(subscriptionsTable, "id")}))
 }

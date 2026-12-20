@@ -2,6 +2,7 @@ package billing
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,19 +13,24 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/factorialhq/factor/auth"
 	"github.com/factorialhq/factor/pgtx"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/stripe/stripe-go/v87"
 )
 
-// fakeStripe is StripeAPI in memory: customers are cus_<user id>_<n>, each session's URL names its customer
+// fakeStripe is StripeAPI in memory: customers are cus_<payer id>_<n>, each session's URL names its customer
 type fakeStripe struct {
 	mu        sync.Mutex
 	customers []string // id of each customer made
 	sessions  []fakeSession
 	portals   []fakePortal
+	seats     map[string]int64 // set by SetSeats, by subscription
+	// subscriptions are what Stripe has now, as subscriptionFixture's JSON by id
+	subscriptions map[string]string
+	// afterRead runs in GetSubscription, once it has read the subscription and before it answers
+	afterRead func()
 	// beforeCustomer runs inside CreateCustomer, before it answers
 	beforeCustomer func()
 	customerErr    error
@@ -42,7 +48,7 @@ type fakeSession struct {
 	params   Params
 }
 
-func (f *fakeStripe) CreateCustomer(_ context.Context, userId uuid.UUID) (string, error) {
+func (f *fakeStripe) CreateCustomer(_ context.Context, payerId uuid.UUID) (string, error) {
 	if f.beforeCustomer != nil {
 		f.beforeCustomer()
 	}
@@ -51,7 +57,7 @@ func (f *fakeStripe) CreateCustomer(_ context.Context, userId uuid.UUID) (string
 	if f.customerErr != nil {
 		return "", f.customerErr
 	}
-	id := fmt.Sprintf("cus_%s_%d", userId, len(f.customers)+1)
+	id := fmt.Sprintf("cus_%s_%d", payerId, len(f.customers)+1)
 	f.customers = append(f.customers, id)
 	return id, nil
 }
@@ -76,29 +82,56 @@ func (f *fakeStripe) CreatePortalSession(_ context.Context, stripeCustomerId str
 	return "https://billing.stripe.test/" + stripeCustomerId, nil
 }
 
-// committedUser adds a user in a transaction of its own, as Client reads and writes in its own
-func committedUser(t *testing.T) uuid.UUID {
+func (f *fakeStripe) SetSeats(_ context.Context, stripeSubscriptionId string, seats int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.seats == nil {
+		f.seats = map[string]int64{}
+	}
+	f.seats[stripeSubscriptionId] = seats
+	return nil
+}
+
+func (f *fakeStripe) GetSubscription(_ context.Context, stripeSubscriptionId string) (*stripe.Subscription, error) {
+	f.mu.Lock()
+	object, ok := f.subscriptions[stripeSubscriptionId]
+	f.mu.Unlock()
+	if !ok {
+		return nil, &stripe.Error{Code: stripe.ErrorCodeResourceMissing, Msg: "No such subscription: " + stripeSubscriptionId}
+	}
+	if f.afterRead != nil {
+		f.afterRead()
+	}
+	var subscription stripe.Subscription
+	return &subscription, json.Unmarshal([]byte(object), &subscription)
+}
+
+// has makes object what Stripe has for subscription id from now on
+func (f *fakeStripe) has(id string, object string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.subscriptions == nil {
+		f.subscriptions = map[string]string{}
+	}
+	f.subscriptions[id] = object
+}
+
+// committedPayer adds a payer in a transaction of its own, as Client reads and writes in its own
+func committedPayer(t *testing.T) uuid.UUID {
 	t.Helper()
 	if testPool == nil {
 		t.Skip("DATABASE_URL isn't set")
 	}
 	ctx := context.Background()
-	email := uuid.NewString() + "@example.com"
-	users, err := pgtx.Run(ctx, testPool, true, func(tx pgx.Tx) ([]auth.User, error) {
-		return auth.Postgres{}.UsersCreate(txSession{ctx, tx}, []auth.UserCreate{{Email: email, Name: email}})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return users[0].Id
+	return must(pgtx.Run(ctx, testPool, true, func(tx pgx.Tx) (uuid.UUID, error) { return payer(t, txSession{ctx, tx}), nil }))(t)
 }
 
-// storedCustomer is user userId's stored Stripe customer id, or "" without one
-func storedCustomer(t *testing.T, userId uuid.UUID) string {
+// storedCustomer is payer payerId's stored Stripe customer id, or "" without one
+func storedCustomer(t *testing.T, payerId uuid.UUID) string {
 	t.Helper()
 	ctx := context.Background()
 	customer, err := pgtx.Run(ctx, testPool, false, func(tx pgx.Tx) (Customer, error) {
-		return Postgres{}.CustomerForUser(txSession{ctx, tx}, userId)
+		return Postgres{}.CustomerForPayer(txSession{ctx, tx}, payerId)
 	})
 	if errors.Is(err, ErrCustomerNotFound) {
 		return ""
@@ -111,12 +144,12 @@ func storedCustomer(t *testing.T, userId uuid.UUID) string {
 
 var subscription = Params{Mode: ModeSubscription, PriceID: "price_monthly", SuccessURL: "https://app.test/ok", CancelURL: "https://app.test/back"}
 
-// the first checkout makes and stores the user's Stripe customer, later ones reuse it
+// the first checkout makes and stores the payer's Stripe customer, later ones reuse it
 func TestCheckoutCustomer(t *testing.T) {
 	t.Parallel()
 	ctx, fake := context.Background(), &fakeStripe{}
 	client := Client{Pool: testPool, Store: Postgres{}, Stripe: fake}
-	ada := committedUser(t)
+	ada := committedPayer(t)
 
 	got := must(client.CreateCheckoutSession(ctx, ada, subscription))(t)
 	customer := "cus_" + ada.String() + "_1"
@@ -142,7 +175,7 @@ func TestCheckoutCustomer(t *testing.T) {
 func TestCheckoutCustomerStoredMeanwhile(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	bob := committedUser(t)
+	bob := committedPayer(t)
 	fake := &fakeStripe{beforeCustomer: func() {
 		_, err := pgtx.Run(ctx, testPool, true, func(tx pgx.Tx) (Customer, error) {
 			return Postgres{}.CreateCustomer(txSession{ctx, tx}, bob, "cus_first_click")
@@ -167,7 +200,7 @@ func TestCheckoutStripeErrors(t *testing.T) {
 	t.Parallel()
 	ctx, refused := context.Background(), errors.New("stripe said no")
 
-	carol := committedUser(t)
+	carol := committedPayer(t)
 	client := Client{Pool: testPool, Store: Postgres{}, Stripe: &fakeStripe{customerErr: refused}}
 	if _, err := client.CreateCheckoutSession(ctx, carol, subscription); !errors.Is(err, refused) {
 		t.Fatalf("customer refused: got %v", err)
@@ -176,7 +209,7 @@ func TestCheckoutStripeErrors(t *testing.T) {
 		t.Fatalf("want no customer stored, got %q", stored)
 	}
 
-	dan := committedUser(t)
+	dan := committedPayer(t)
 	client.Stripe = &fakeStripe{sessionErr: refused}
 	if _, err := client.CreateCheckoutSession(ctx, dan, subscription); !errors.Is(err, refused) {
 		t.Fatalf("session refused: got %v", err)
@@ -196,6 +229,8 @@ func TestCheckoutParams(t *testing.T) {
 		"no mode":              {PriceID: "price_x", SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no"},
 		"unknown mode":         {Mode: "setup", PriceID: "price_x", SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no"},
 		"no price":             {Mode: ModePayment, SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no"},
+		"negative seats":       {Mode: ModeSubscription, PriceID: "price_x", Seats: -1, SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no"},
+		"metered with seats":   {Mode: ModeSubscription, PriceID: "price_x", Seats: 3, Metered: true, SuccessURL: "https://a.test/ok", CancelURL: "https://a.test/no"},
 		"no success URL":       {Mode: ModePayment, PriceID: "price_x", CancelURL: "https://a.test/no"},
 		"no cancel URL":        {Mode: ModeSubscription, PriceID: "price_x", SuccessURL: "https://a.test/ok"},
 		"relative success URL": {Mode: ModePayment, PriceID: "price_x", SuccessURL: "/ok", CancelURL: "https://a.test/no"},
@@ -211,12 +246,12 @@ func TestCheckoutParams(t *testing.T) {
 	}
 }
 
-// the portal is for the user's stored customer, and never makes one
+// the portal is for the payer's stored customer, and never makes one
 func TestPortal(t *testing.T) {
 	t.Parallel()
 	ctx, fake := context.Background(), &fakeStripe{}
 	client := Client{Pool: testPool, Store: Postgres{}, Stripe: fake}
-	ada, bob := committedUser(t), committedUser(t)
+	ada, bob := committedPayer(t), committedPayer(t)
 	committedCustomer(t, ada, "cus_portal_ada")
 
 	got := must(client.CreatePortalSession(ctx, ada, "https://app.test/account"))(t)
@@ -228,7 +263,7 @@ func TestPortal(t *testing.T) {
 	}
 
 	if _, err := client.CreatePortalSession(ctx, bob, "https://app.test/account"); !errors.Is(err, ErrCustomerNotFound) {
-		t.Fatalf("user without a customer: got %v, want ErrCustomerNotFound", err)
+		t.Fatalf("payer without a customer: got %v, want ErrCustomerNotFound", err)
 	}
 	if len(fake.customers) != 0 || len(fake.portals) != 1 || storedCustomer(t, bob) != "" {
 		t.Fatalf("want no customer made and no other session, got %+v", fake)
@@ -292,9 +327,9 @@ func TestStripeRequests(t *testing.T) {
 	}))
 	defer server.Close()
 	api := must(NewStripe(StripeConfig{SecretKey: "sk_test_fake", URL: server.URL}))(t)
-	ctx, userId := context.Background(), uuid.New()
+	ctx, payerId := context.Background(), uuid.New()
 
-	if got := must(api.CreateCustomer(ctx, userId))(t); got != "cus_123" {
+	if got := must(api.CreateCustomer(ctx, payerId))(t); got != "cus_123" {
 		t.Fatalf("customer id: got %q", got)
 	}
 	payment := Params{Mode: ModePayment, PriceID: "price_once", SuccessURL: "https://app.test/paid", CancelURL: "https://app.test/cart"}
@@ -316,7 +351,7 @@ func TestStripeRequests(t *testing.T) {
 	}
 	// no key of ours: stripe-go makes one per call, which its retries share
 	if customer.path != "/v1/customers" || customer.idempotencyKey == "" ||
-		customer.form.Get("metadata[user_id]") != userId.String() || !strings.Contains(customer.auth, "sk_test_fake") {
+		customer.form.Get("metadata[payer_id]") != payerId.String() || !strings.Contains(customer.auth, "sk_test_fake") {
 		t.Fatalf("customer request: got %+v", customer)
 	}
 	want := map[string]string{
@@ -333,8 +368,8 @@ func TestStripeRequests(t *testing.T) {
 	}
 }
 
-// a metered price is sent without a quantity, which Stripe refuses for one
-func TestStripeMeteredPrice(t *testing.T) {
+// a plan sold per person buys its seats; a metered price is sent without a quantity, which Stripe refuses for one
+func TestStripeQuantity(t *testing.T) {
 	t.Parallel()
 	var form url.Values
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -345,6 +380,13 @@ func TestStripeMeteredPrice(t *testing.T) {
 	}))
 	defer server.Close()
 	api := must(NewStripe(StripeConfig{SecretKey: "sk_test_fake", URL: server.URL}))(t)
+
+	team := subscription
+	team.Seats = 4
+	must(api.CreateCheckoutSession(context.Background(), "cus_123", team))(t)
+	if got := form.Get("line_items[0][quantity]"); got != "4" {
+		t.Fatalf("seats: got quantity %q, want 4", got)
+	}
 
 	metered := subscription
 	metered.Metered = true

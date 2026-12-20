@@ -58,6 +58,7 @@ type subscriptionFields struct {
 	periodEnd                   time.Time
 	cancelAtPeriodEnd           bool
 	cancelAt                    time.Time
+	seats                       int64 // 0 is sent as no quantity, as Stripe does for a metered price
 }
 
 func subscriptionFixture(f subscriptionFields) string {
@@ -65,16 +66,20 @@ func subscriptionFixture(f subscriptionFields) string {
 	if !f.cancelAt.IsZero() {
 		cancelAt = fmt.Sprint(f.cancelAt.Unix())
 	}
+	quantity := "null"
+	if f.seats != 0 {
+		quantity = fmt.Sprint(f.seats)
+	}
 	return fmt.Sprintf(`{
   "id": %q, "object": "subscription", "customer": %q, "status": %q, "cancel_at_period_end": %t, "cancel_at": %s,
   "collection_method": "charge_automatically", "created": 1765000000,
   "items": {"object": "list", "has_more": false, "data": [{
-    "id": %q, "object": "subscription_item", "subscription": %q, "quantity": 1,
+    "id": %q, "object": "subscription_item", "subscription": %q, "quantity": %s,
     "current_period_start": %d, "current_period_end": %d,
     "price": {"id": %q, "object": "price", "type": "recurring", "currency": "usd", "unit_amount": 1200,
       "recurring": {"interval": "month", "interval_count": 1, "usage_type": "licensed"}}
   }]}
-}`, f.id, f.customer, f.status, f.cancelAtPeriodEnd, cancelAt, stripeId("si"), f.id,
+}`, f.id, f.customer, f.status, f.cancelAtPeriodEnd, cancelAt, stripeId("si"), f.id, quantity,
 		f.periodEnd.AddDate(0, -1, 0).Unix(), f.periodEnd.Unix(), f.price)
 }
 
@@ -113,9 +118,34 @@ func storeEvent(t *testing.T, eventType stripe.EventType, created time.Time, obj
 	return inserted.Id, stripeEventId
 }
 
+// process processes an event while Stripe has what the event's payload says
 func process(t *testing.T, eventId uuid.UUID) error {
 	t.Helper()
-	return ProcessEvent(t.Context(), testPool, Postgres{}, eventId)
+	fake := &fakeStripe{}
+	event, err := readWrite(t, func(s txSession) (Event, error) { return Postgres{}.LockEvent(s, eventId) })
+	if err == nil {
+		var payload struct {
+			Data struct{ Object json.RawMessage }
+		}
+		var object struct{ Id string }
+		noErr(t, json.Unmarshal(event.Payload, &payload))
+		noErr(t, json.Unmarshal(payload.Data.Object, &object))
+		fake.has(object.Id, string(payload.Data.Object))
+	}
+	return processWith(t, fake, eventId)
+}
+
+// processWith processes an event while Stripe has what fake does
+func processWith(t *testing.T, fake *fakeStripe, eventId uuid.UUID) error {
+	t.Helper()
+	return Client{Pool: testPool, Store: Postgres{}, Stripe: fake}.ProcessEvent(t.Context(), eventId)
+}
+
+// readWrite runs f in a transaction of its own that commits
+func readWrite[T any](t *testing.T, f func(s txSession) (T, error)) (T, error) {
+	t.Helper()
+	ctx := t.Context()
+	return pgtx.Run(ctx, testPool, true, func(tx pgx.Tx) (T, error) { return f(txSession{ctx, tx}) })
 }
 
 // readOnly runs f in a transaction rolled back after
@@ -142,10 +172,10 @@ func storedSubscription(t *testing.T, stripeSubscriptionId string) Subscription 
 	return subs[0]
 }
 
-func committedCustomer(t *testing.T, userId uuid.UUID, stripeCustomerId string) Customer {
+func committedCustomer(t *testing.T, payerId uuid.UUID, stripeCustomerId string) Customer {
 	t.Helper()
 	customer, err := pgtx.Run(t.Context(), testPool, true, func(tx pgx.Tx) (Customer, error) {
-		return Postgres{}.CreateCustomer(txSession{t.Context(), tx}, userId, stripeCustomerId)
+		return Postgres{}.CreateCustomer(txSession{t.Context(), tx}, payerId, stripeCustomerId)
 	})
 	noErr(t, err)
 	return customer
@@ -180,19 +210,19 @@ func subscriptionCount(t *testing.T, customerId uuid.UUID) int {
 	return count
 }
 
-// Checkout links its Stripe customer to the user it names; it stores no subscription and no payment
+// Checkout links its Stripe customer to the payer it names; it stores no subscription and no payment
 func TestProcessCheckout(t *testing.T) {
 	t.Parallel()
-	ada := committedUser(t)
+	ada := committedPayer(t)
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	cusAda := stripeId("cus")
 
-	// a customer made elsewhere (a payment link): stored for the user, once however often it's processed
+	// a customer made elsewhere (a payment link): stored for the payer, once however often it's processed
 	id, evt := storeEvent(t, stripe.EventTypeCheckoutSessionCompleted, at, checkoutFixture(stripe.CheckoutSessionModeSubscription, cusAda, ada.String()))
 	noErr(t, process(t, id))
 	wantProcessed(t, evt)
 	if got := storedCustomer(t, ada); got != cusAda {
-		t.Fatalf("want user linked to %s, got %q", cusAda, got)
+		t.Fatalf("want payer linked to %s, got %q", cusAda, got)
 	}
 	noErr(t, process(t, id)) // the job run again
 	// Stripe's resend of an event processed before: RECEIVED again (see WebhookHandler), processed again, no change
@@ -202,13 +232,13 @@ func TestProcessCheckout(t *testing.T) {
 	noErr(t, err)
 	noErr(t, process(t, id))
 	wantProcessed(t, evt)
-	customer := must(readOnly(t, func(s txSession) (Customer, error) { return Postgres{}.CustomerForUser(s, ada) }))(t)
+	customer := must(readOnly(t, func(s txSession) (Customer, error) { return Postgres{}.CustomerForPayer(s, ada) }))(t)
 	if subscriptionCount(t, customer.Id) != 0 {
 		t.Fatal("want a subscription checkout to store no subscription")
 	}
 
 	// the usual way: Client stored the customer, and payment mode's checkout is done once processed
-	bob := committedUser(t)
+	bob := committedPayer(t)
 	cusBob := committedCustomer(t, bob, stripeId("cus")).StripeCustomerId
 	for _, eventType := range []stripe.EventType{stripe.EventTypeCheckoutSessionCompleted, stripe.EventTypeCheckoutSessionAsyncPaymentSucceeded,
 		stripe.EventTypeCheckoutSessionAsyncPaymentFailed} {
@@ -220,7 +250,7 @@ func TestProcessCheckout(t *testing.T) {
 	id, evt = storeEvent(t, stripe.EventTypeCheckoutSessionCompleted, at, checkoutFixture(stripe.CheckoutSessionModePayment, "", ""))
 	noErr(t, process(t, id))
 	wantProcessed(t, evt)
-	// a payment by a customer of no user here, naming none: nobody to link either
+	// a payment by a customer of no payer here, naming none: nobody to link either
 	id, evt = storeEvent(t, stripe.EventTypeCheckoutSessionCompleted, at, checkoutFixture(stripe.CheckoutSessionModePayment, stripeId("cus"), ""))
 	noErr(t, process(t, id))
 	wantProcessed(t, evt)
@@ -230,11 +260,11 @@ func TestProcessCheckout(t *testing.T) {
 
 	// what no retry fixes
 	for _, c := range []struct{ what, customer, ref, err string }{
-		{"customer of another user", cusAda, bob.String(), "is user"},
-		{"user with another customer", stripeId("cus"), bob.String(), "already has customer"},
-		{"unknown customer, no user", stripeId("cus"), "", "names no user"},
-		{"user that doesn't exist", stripeId("cus"), uuid.NewString(), "is no user"},
-		{"reference not a user id", cusBob, "order-17", "isn't a user id"},
+		{"customer of another payer", cusAda, bob.String(), "is payer"},
+		{"payer with another customer", stripeId("cus"), bob.String(), "already has customer"},
+		{"unknown customer, no payer", stripeId("cus"), "", "names no payer"},
+		{"payer that doesn't exist", stripeId("cus"), uuid.NewString(), "is no payer"},
+		{"reference not a payer id", cusBob, "order-17", "isn't a payer id"},
 	} {
 		id, evt := storeEvent(t, stripe.EventTypeCheckoutSessionCompleted, at, checkoutFixture(stripe.CheckoutSessionModeSubscription, c.customer, c.ref))
 		t.Run(c.what, func(t *testing.T) { wantFailed(t, process(t, id), true, evt, c.err) })
@@ -244,85 +274,119 @@ func TestProcessCheckout(t *testing.T) {
 	}
 }
 
-// subscription events store the subscription as Stripe reports it; replays and late events never move it backwards
+// a subscription event stores what Stripe has when it's processed, whatever its own copy says: late, replayed and
+// out of order ones change nothing
 func TestProcessSubscriptionEvents(t *testing.T) {
 	t.Parallel()
-	user := committedUser(t)
-	customer := committedCustomer(t, user, stripeId("cus"))
+	payer := committedPayer(t)
+	customer := committedCustomer(t, payer, stripeId("cus"))
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	periodEnd := at.AddDate(0, 1, 0)
-	sub := subscriptionFields{id: stripeId("sub"), customer: customer.StripeCustomerId, status: "incomplete", price: "price_monthly", periodEnd: periodEnd}
-	apply := func(eventType stripe.EventType, created time.Time, f subscriptionFields) (uuid.UUID, Subscription) {
+	fake := &fakeStripe{}
+	incomplete := subscriptionFields{id: stripeId("sub"), customer: customer.StripeCustomerId, status: "incomplete", price: "price_monthly", periodEnd: periodEnd, seats: 2}
+	// apply processes an event whose payload says sent
+	apply := func(eventType stripe.EventType, sent subscriptionFields) Subscription {
 		t.Helper()
-		id, evt := storeEvent(t, eventType, created, subscriptionFixture(f))
-		noErr(t, process(t, id))
+		id, evt := storeEvent(t, eventType, at, subscriptionFixture(sent))
+		noErr(t, processWith(t, fake, id))
 		wantProcessed(t, evt)
-		return id, storedSubscription(t, f.id)
+		return storedSubscription(t, sent.id)
+	}
+	updated := func(now subscriptionFields) Subscription {
+		t.Helper()
+		fake.has(now.id, subscriptionFixture(now))
+		return apply(stripe.EventTypeCustomerSubscriptionUpdated, now)
 	}
 
-	// Checkout's created (incomplete) and updated (active) share a second and arrive in either order
-	active := sub
+	// Checkout's created (incomplete) and updated (active) arrive in either order
+	active := incomplete
 	active.status = "active"
-	_, got := apply(stripe.EventTypeCustomerSubscriptionUpdated, at, active)
-	if got.Status != "active" || got.CustomerId != customer.Id || got.StripePriceId != "price_monthly" || !got.CurrentPeriodEnd.Equal(periodEnd) ||
-		got.CancelAtPeriodEnd || !got.StripeUpdatedAt.Equal(at) {
+	got := updated(active)
+	if got.Status != "active" || got.CustomerId != customer.Id || got.StripePriceId != "price_monthly" || got.Seats != 2 ||
+		!got.CurrentPeriodEnd.Equal(periodEnd) || got.CancelAtPeriodEnd || got.ReadAt.IsZero() {
 		t.Fatalf("got %+v", got)
 	}
-	createdId, got := apply(stripe.EventTypeCustomerSubscriptionCreated, at, sub)
-	if got.Status != "active" {
+	if got = apply(stripe.EventTypeCustomerSubscriptionCreated, incomplete); got.Status != "active" {
 		t.Fatalf("want a late created to leave it active, got %+v", got)
 	}
 
 	// canceled at the period's end, through either field
 	canceling := active
 	canceling.cancelAtPeriodEnd = true
-	if _, got = apply(stripe.EventTypeCustomerSubscriptionUpdated, at.Add(time.Minute), canceling); !got.CancelAtPeriodEnd {
+	if got = updated(canceling); !got.CancelAtPeriodEnd {
 		t.Fatalf("want cancel_at_period_end stored, got %+v", got)
 	}
 	canceling.cancelAtPeriodEnd, canceling.cancelAt = false, periodEnd
-	if _, got = apply(stripe.EventTypeCustomerSubscriptionUpdated, at.Add(2*time.Minute), canceling); !got.CancelAtPeriodEnd {
+	if got = updated(canceling); !got.CancelAtPeriodEnd {
 		t.Fatalf("want cancel_at at the period's end stored as canceling, got %+v", got)
 	}
 	canceling.cancelAt = periodEnd.AddDate(1, 0, 0)
-	if _, got = apply(stripe.EventTypeCustomerSubscriptionUpdated, at.Add(3*time.Minute), canceling); got.CancelAtPeriodEnd {
+	if got = updated(canceling); got.CancelAtPeriodEnd {
 		t.Fatalf("want a cancel_at after the period not canceling it, got %+v", got)
 	}
 	renewed := active
 	renewed.price, renewed.periodEnd = "price_yearly", periodEnd.AddDate(1, 0, 0)
-	if _, got = apply(stripe.EventTypeCustomerSubscriptionUpdated, at.Add(4*time.Minute), renewed); got.CancelAtPeriodEnd ||
-		got.StripePriceId != "price_yearly" || !got.CurrentPeriodEnd.Equal(renewed.periodEnd) {
+	if got = updated(renewed); got.CancelAtPeriodEnd || got.StripePriceId != "price_yearly" || !got.CurrentPeriodEnd.Equal(renewed.periodEnd) {
 		t.Fatalf("want the new price and period stored, got %+v", got)
 	}
 
-	// a stale update arriving late, and the old created event replayed, leave it
-	before := got
-	if _, got = apply(stripe.EventTypeCustomerSubscriptionUpdated, at.Add(2*time.Minute), canceling); got != before {
-		t.Fatalf("want a late update to leave %+v, got %+v", before, got)
-	}
-	noErr(t, process(t, createdId))
-	if got = storedSubscription(t, sub.id); got != before {
-		t.Fatalf("want a replay to leave %+v, got %+v", before, got)
-	}
-
-	// deleted: canceled, whatever status the payload carries, and a same-second or older update doesn't revive it
-	if _, got = apply(stripe.EventTypeCustomerSubscriptionDeleted, at.Add(time.Hour), renewed); got.Status != "canceled" {
+	// ended, then an update from before it arrives
+	ended := renewed
+	ended.status = "canceled"
+	fake.has(ended.id, subscriptionFixture(ended))
+	if got = apply(stripe.EventTypeCustomerSubscriptionDeleted, ended); got.Status != "canceled" {
 		t.Fatalf("want deleted stored canceled, got %+v", got)
 	}
-	canceled := got
-	for _, late := range []time.Time{at.Add(time.Hour), at.Add(30 * time.Minute)} {
-		if _, got = apply(stripe.EventTypeCustomerSubscriptionUpdated, late, renewed); got != canceled {
-			t.Fatalf("want an update from %s to leave the canceled %+v, got %+v", late, canceled, got)
-		}
+	if got = apply(stripe.EventTypeCustomerSubscriptionUpdated, renewed); got.Status != "canceled" {
+		t.Fatalf("want a late update to leave it canceled, got %+v", got)
 	}
 	if n := subscriptionCount(t, customer.Id); n != 1 {
 		t.Fatalf("want one subscription, got %d", n)
 	}
 }
 
+// of two events processed at once, the read of Stripe that started last wins, though the other finishes after it
+func TestProcessSubscriptionReadsOverlap(t *testing.T) {
+	t.Parallel()
+	customer := committedCustomer(t, committedPayer(t), stripeId("cus"))
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	sub := subscriptionFields{id: stripeId("sub"), customer: customer.StripeCustomerId, status: "active", price: "price_monthly", periodEnd: at.AddDate(0, 1, 0)}
+	canceled := sub
+	canceled.status = "canceled"
+	first, firstEvt := storeEvent(t, stripe.EventTypeCustomerSubscriptionUpdated, at, subscriptionFixture(sub))
+	second, secondEvt := storeEvent(t, stripe.EventTypeCustomerSubscriptionDeleted, at, subscriptionFixture(canceled))
+
+	slow := &fakeStripe{}
+	slow.has(sub.id, subscriptionFixture(sub))
+	// it's canceled, and that event processed, after the first event's read and before its write
+	slow.afterRead = func() { noErr(t, process(t, second)) }
+	noErr(t, processWith(t, slow, first))
+	wantProcessed(t, firstEvt)
+	wantProcessed(t, secondEvt)
+	if got := storedSubscription(t, sub.id); got.Status != "canceled" {
+		t.Fatalf("want the later read's canceled kept, got %+v", got)
+	}
+}
+
+// a read of Stripe that fails leaves the event FAILED and to be retried
+func TestProcessSubscriptionUnreadable(t *testing.T) {
+	t.Parallel()
+	customer := committedCustomer(t, committedPayer(t), stripeId("cus"))
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	sub := subscriptionFields{id: stripeId("sub"), customer: customer.StripeCustomerId, status: "active", price: "price_monthly", periodEnd: at.AddDate(0, 1, 0)}
+	id, evt := storeEvent(t, stripe.EventTypeCustomerSubscriptionUpdated, at, subscriptionFixture(sub))
+	wantFailed(t, processWith(t, &fakeStripe{}, id), false, evt, "reading subscription "+sub.id)
+	noErr(t, process(t, id)) // the job's retry
+	wantProcessed(t, evt)
+	if got := storedSubscription(t, sub.id); got.Status != "active" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
 // a subscription event for a customer not stored yet fails and retries, succeeding once Checkout's event linked it
 func TestProcessSubscriptionBeforeItsCustomer(t *testing.T) {
 	t.Parallel()
-	user := committedUser(t)
+	payer := committedPayer(t)
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	cus := stripeId("cus")
 	sub := subscriptionFields{id: stripeId("sub"), customer: cus, status: "active", price: "price_monthly", periodEnd: at.AddDate(0, 1, 0)}
@@ -335,7 +399,7 @@ func TestProcessSubscriptionBeforeItsCustomer(t *testing.T) {
 		t.Fatalf("want the failed processing rolled back, got %d subscriptions", stored)
 	}
 
-	checkoutId, _ := storeEvent(t, stripe.EventTypeCheckoutSessionCompleted, at, checkoutFixture(stripe.CheckoutSessionModeSubscription, cus, user.String()))
+	checkoutId, _ := storeEvent(t, stripe.EventTypeCheckoutSessionCompleted, at, checkoutFixture(stripe.CheckoutSessionModeSubscription, cus, payer.String()))
 	noErr(t, process(t, checkoutId))
 	noErr(t, process(t, id)) // the job's retry
 	wantProcessed(t, evt)
@@ -348,8 +412,8 @@ func TestProcessSubscriptionBeforeItsCustomer(t *testing.T) {
 // events. They don't wait for the subscription to be stored either.
 func TestProcessInvoices(t *testing.T) {
 	t.Parallel()
-	user := committedUser(t)
-	customer := committedCustomer(t, user, stripeId("cus"))
+	payer := committedPayer(t)
+	customer := committedCustomer(t, payer, stripeId("cus"))
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	periodEnd := at.AddDate(0, 1, 0)
 	invoices := []stripe.EventType{stripe.EventTypeInvoicePaid, stripe.EventTypeInvoicePaymentFailed}
@@ -398,19 +462,17 @@ func TestProcessMalformed(t *testing.T) {
 		object    string
 		err       string
 	}{
-		{"no data object", stripe.EventTypeInvoicePaid, `null`, "no created time or data object"},
+		{"no data object", stripe.EventTypeInvoicePaid, `null`, "no data object"},
 		{"subscription without items", stripe.EventTypeCustomerSubscriptionUpdated,
 			`{"id": "sub_x", "object": "subscription", "customer": "cus_x", "status": "active", "items": {"data": []}}`, "without an item"},
-		{"subscription without customer", stripe.EventTypeCustomerSubscriptionUpdated, `{"id": "sub_x", "status": "active"}`, "without an id"},
+		{"subscription without customer", stripe.EventTypeCustomerSubscriptionUpdated, `{"id": "sub_x", "status": "active"}`, "without an id, customer"},
+		{"subscription without id", stripe.EventTypeCustomerSubscriptionUpdated, `{"status": "active"}`, "without an id"},
 		{"subscription checkout without customer", stripe.EventTypeCheckoutSessionCompleted,
 			checkoutFixture(stripe.CheckoutSessionModeSubscription, "", ""), "has no customer"},
 	} {
 		id, evt := storeEvent(t, c.eventType, at, c.object)
 		t.Run(c.what, func(t *testing.T) { wantFailed(t, process(t, id), true, evt, c.err) })
 	}
-	// no created time
-	id, evt := storeEvent(t, stripe.EventTypeInvoicePaid, time.Unix(0, 0), invoiceFixture("", "cus_x", at))
-	wantFailed(t, process(t, id), true, evt, "no created time")
 
 	if err := process(t, uuid.New()); !isPermanent(err) {
 		t.Fatalf("want an event never stored to fail permanently, got %v", err)
@@ -420,11 +482,13 @@ func TestProcessMalformed(t *testing.T) {
 // Register's handler runs queued events: done when processed, failed at once when the payload can't be
 func TestRegisterRunsEvents(t *testing.T) {
 	t.Parallel()
-	user := committedUser(t)
+	payer := committedPayer(t)
 	cus := stripeId("cus")
 	at := time.Now()
 	q := jobqueue.New(testPool)
-	Register(q, testPool, Postgres{})
+	fake := &fakeStripe{}
+	fake.has("sub_x", `{"id": "sub_x"}`)
+	Register(q, Client{Pool: testPool, Store: Postgres{}, Stripe: fake})
 	if kinds := q.Kinds(); len(kinds) != 1 || kinds[0] != EventJobKind {
 		t.Fatalf("got %v", kinds)
 	}
@@ -441,12 +505,12 @@ func TestRegisterRunsEvents(t *testing.T) {
 		return status, attempts
 	}
 
-	id, evt := storeEvent(t, stripe.EventTypeCheckoutSessionCompleted, at, checkoutFixture(stripe.CheckoutSessionModeSubscription, cus, user.String()))
+	id, evt := storeEvent(t, stripe.EventTypeCheckoutSessionCompleted, at, checkoutFixture(stripe.CheckoutSessionModeSubscription, cus, payer.String()))
 	if status, _ := run(id, evt); status != "DONE" {
 		t.Fatalf("want the job done, got %s", status)
 	}
 	wantProcessed(t, evt)
-	if got := storedCustomer(t, user); got != cus {
+	if got := storedCustomer(t, payer); got != cus {
 		t.Fatalf("want the customer linked, got %q", got)
 	}
 
@@ -460,7 +524,7 @@ func TestRegisterRunsEvents(t *testing.T) {
 
 	// a job failing outside ProcessEvent's savepoint (timeouts, lost connections) records nothing on the event: when the
 	// queue gives up on it, the event is FAILED with why, so a resend queues it again
-	id, evt = storeEvent(t, stripe.EventTypeCheckoutSessionCompleted, at, checkoutFixture(stripe.CheckoutSessionModeSubscription, stripeId("cus"), user.String()))
+	id, evt = storeEvent(t, stripe.EventTypeCheckoutSessionCompleted, at, checkoutFixture(stripe.CheckoutSessionModeSubscription, stripeId("cus"), payer.String()))
 	_, err := pgtx.Run(t.Context(), testPool, true, func(tx pgx.Tx) (int64, error) {
 		return jobqueue.Enqueue(txSession{t.Context(), tx}, jobqueue.Job{Kind: EventJobKind, SubjectId: id, DedupeKey: evt})
 	})
@@ -478,7 +542,7 @@ func TestRegisterRunsEvents(t *testing.T) {
 	}
 
 	// an event processed, whose job the queue then gives up on, stays PROCESSED
-	id, evt = storeEvent(t, stripe.EventTypeCheckoutSessionCompleted, at, checkoutFixture(stripe.CheckoutSessionModeSubscription, cus, user.String()))
+	id, evt = storeEvent(t, stripe.EventTypeCheckoutSessionCompleted, at, checkoutFixture(stripe.CheckoutSessionModeSubscription, cus, payer.String()))
 	noErr(t, process(t, id))
 	wantProcessed(t, evt)
 	_, err = pgtx.Run(t.Context(), testPool, true, func(tx pgx.Tx) (int64, error) {

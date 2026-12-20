@@ -1,20 +1,38 @@
 /*
 Package billing is what an app's Stripe billing stands on: its schema, a Store (Postgres, see store.go) for customers,
 the webhook events Stripe sends, and subscriptions, and a Client (see checkout.go) that starts Stripe Checkout for a
-user, a subscription or a one-time payment, as the Stripe customer it stores for them, and Stripe's customer portal
-(see portal.go), where a user with a stored customer changes plans and cards. Client calls Stripe through StripeAPI:
+payer, a subscription or a one-time payment, as the Stripe customer it stores for them, and Stripe's customer portal
+(see portal.go), where a payer with a stored customer changes plans and cards. Client.SetSeats
+(see seats.go) changes how many people a subscription pays for. Client calls Stripe through StripeAPI:
 Stripe, on stripe-go with the secret key the app passes in, or a fake in tests. WebhookHandler (see webhook.go) receives
 Stripe's signed webhook events and stores each with a job to process it, which Register (see processor.go) has a
-jobqueue.Queue run: it applies the event to customers and subscriptions. Gate (see gate.go) is net/http middleware that
-lets a request through only when its user has a subscription in an access status (active, trialing or past_due by
+jobqueue.Queue run through Client: it applies the event to customers and subscriptions, reading a subscription from
+Stripe as it is now rather than trusting the event's copy. Gate (see gate.go) is net/http middleware that
+lets a request through only when its payer has a subscription in an access status (active, trialing or past_due by
 default), read from billing_subscriptions, never from Stripe; it denies through the app's own hook. The schema:
-billing_customers (a user's Stripe customer), billing_events (each webhook event once, by Stripe's id, and how its
-processing went) and billing_subscriptions (a customer's subscriptions as Stripe last reported them), as SQL the package
+billing_customers (a payer's Stripe customer), billing_events (each webhook event once, by Stripe's id, and how its
+processing went) and billing_subscriptions (a customer's subscriptions as last read from Stripe), as SQL the package
 owns in schema/.
-billing_customers references auth's users, so an app migrates this after auth's schema, as a slice of its own
-declarative schema (see migrate/migrationgen): Write copies the files into the app's schema directory and lists them in
-its schema order between "# billgen:begin" and "# billgen:end" lines. A change here reaches the database through the
-app's next generated migration.
+
+A payer is whoever the app bills, by an id it chooses: a user, or an org paying for its members. An app where both a
+person and a team can pay gives each person an org of their own and bills orgs only. The tables reference nothing of the
+app's, so its own schema adds the foreign key from billing_customers.payer_id to the table its payers are in, once both
+exist. Without it, nothing checks the payer a payment link's client_reference_id names.
+
+An app migrates the tables as a slice of its own declarative schema (see migrate/migrationgen): Write copies the files
+into the app's schema directory and lists them in its schema order between "# billgen:begin" and "# billgen:end" lines.
+A change here reaches the database through the app's next generated migration.
+
+Except a rename, which a generated migration makes a dropped column and an empty new one. billing_customers.payer_id was
+user_id before 2026-12-20, and billing_subscriptions.read_at was stripe_updated_at: an app that has those columns writes its migration by hand, so its customers stay linked.
+
+	alter table billing_customers rename column user_id to payer_id;
+	alter table billing_customers rename constraint billing_customers_user_id_key to billing_customers_payer_id_key;
+	alter table billing_subscriptions add column seats bigint not null default 1 check (seats >= 0);
+	alter table billing_subscriptions rename column stripe_updated_at to read_at;
+
+Its foreign key to users, billing_customers_user_id_fkey, is now the app's: declare it in the app's own schema to keep
+it, or drop it to bill something else.
 
 Nothing here knows about tenants: an app keeps one database per tenant, so no table has a tenant column, and the
 Stripe ids are unique across the database.

@@ -25,19 +25,21 @@ const (
 
 /*
 ErrStripeCustomerMissing is a checkout or portal session for a stored customer Stripe doesn't have: deleted in Stripe's
-dashboard, or made with another account's or mode's key (test, live). Every one for the user fails with it until their
+dashboard, or made with another account's or mode's key (test, live). Every one for the payer fails with it until their
 billing_customers row names a customer Stripe has. Client doesn't make a new one itself: with the wrong key configured
 it would overwrite good customers' ids.
 */
 var ErrStripeCustomerMissing = errors.New("billing: Stripe doesn't have the stored customer")
 
-// Params is a Checkout session to start: one of PriceID, bought in Mode, sending the user back to SuccessURL once paid
-// or to CancelURL when they leave, both absolute http or https URLs. All but Metered are required.
+// Params is a Checkout session to start: one of PriceID, bought in Mode, sending the person paying back to SuccessURL
+// once paid or to CancelURL when they leave, both absolute http or https URLs. All but Seats and Metered are required.
 type Params struct {
 	Mode       Mode
 	PriceID    string
 	SuccessURL string
 	CancelURL  string
+	// Seats is how many of PriceID to buy, for a plan sold per person; 0 is one
+	Seats int64
 	// Metered is whether PriceID bills by usage (its recurring.usage_type is metered), only in ModeSubscription: the
 	// session then names no quantity, which Stripe refuses for such a price
 	Metered bool
@@ -53,6 +55,9 @@ func (p Params) validate() error {
 	if !absoluteURL(p.SuccessURL) || !absoluteURL(p.CancelURL) {
 		return fmt.Errorf("billing: checkout needs absolute success and cancel URLs, got %q and %q", p.SuccessURL, p.CancelURL)
 	}
+	if p.Seats < 0 || p.Metered && p.Seats != 0 {
+		return fmt.Errorf("billing: checkout can't buy %d seats (metered: %t)", p.Seats, p.Metered)
+	}
 	if p.Metered && p.Mode != ModeSubscription {
 		return errors.New("billing: a metered price is only sold as a subscription")
 	}
@@ -67,18 +72,25 @@ func absoluteURL(s string) bool {
 
 // StripeAPI is the slice of Stripe's API that Client calls: Stripe (on stripe-go) in an app, a fake in tests
 type StripeAPI interface {
-	// CreateCustomer makes a Stripe customer for user userId and returns its id. Each call makes a new one.
-	CreateCustomer(ctx context.Context, userId uuid.UUID) (string, error)
+	// CreateCustomer makes a Stripe customer for payer payerId and returns its id. Each call makes a new one.
+	CreateCustomer(ctx context.Context, payerId uuid.UUID) (string, error)
 	// CreateCheckoutSession starts a Checkout session for customer stripeCustomerId and returns the URL to send them to,
 	// or ErrStripeCustomerMissing when Stripe has no such customer
 	CreateCheckoutSession(ctx context.Context, stripeCustomerId string, params Params) (string, error)
 	// CreatePortalSession starts a customer portal session for customer stripeCustomerId, sending them back to returnURL,
 	// and returns the URL to send them to, or ErrStripeCustomerMissing when Stripe has no such customer
 	CreatePortalSession(ctx context.Context, stripeCustomerId string, returnURL string) (string, error)
+	// GetSubscription is subscription stripeSubscriptionId as Stripe has it now, ended ones included
+	GetSubscription(ctx context.Context, stripeSubscriptionId string) (*stripe.Subscription, error)
+	// SetSeats has subscription stripeSubscriptionId pay for seats of its one item's price from now on, the rest of the
+	// period prorated. One that already does is left alone, one with several items is refused, and one that has ended is
+	// ErrSubscriptionNotFound.
+	SetSeats(ctx context.Context, stripeSubscriptionId string, seats int64) error
 }
 
 /*
-Client starts Stripe Checkout for a user, as the Stripe customer it keeps for them in Store (made the first time).
+Client starts Stripe Checkout for a payer, as the Stripe customer it keeps for them in Store (made the first time), and
+processes Stripe's webhook events (see processor.go).
 Stripe calls run outside any transaction: a slow one never holds a connection or a lock. All fields are required.
 */
 type Client struct {
@@ -88,33 +100,33 @@ type Client struct {
 }
 
 /*
-CreateCheckoutSession starts a Checkout session for user userId and returns its URL, which the user is sent to. The
-session is for the user's Stripe customer: the stored one, or one made in Stripe and stored now. Two at once for a user
-without one (a double click) both use the first one stored; the other one Stripe made is left unused. No idempotency
-key ties the customer to the user: Stripe replays a key's first response for a day, errors too, so one failed create
-would block the user's checkout for that long.
+CreateCheckoutSession starts a Checkout session for payer payerId and returns its URL, which the person paying is sent
+to. The session is for the payer's Stripe customer: the stored one, or one made in Stripe and stored now. Two at once
+for a payer without one (a double click) both use the first one stored; the other one Stripe made is left unused. No
+idempotency key ties the customer to the payer: Stripe replays a key's first response for a day, errors too, so one
+failed create would block the payer's checkout for that long.
 
-Each call starts a new session, and doesn't look at what the user already pays for: some apps sell a user several
+Each call starts a new session, and doesn't look at what the payer already pays for: some apps sell a payer several
 subscriptions. One that sells a single one must check for a live one first, and also turn on Stripe's setting that
 limits customers to one subscription, since two open sessions (a double click) can both be paid.
 
 The customer is made without an email: Checkout asks for one and sets it on the customer, and Stripe's receipts use it.
 */
-func (c Client) CreateCheckoutSession(ctx context.Context, userId uuid.UUID, params Params) (string, error) {
+func (c Client) CreateCheckoutSession(ctx context.Context, payerId uuid.UUID, params Params) (string, error) {
 	if err := params.validate(); err != nil {
 		return "", err
 	}
-	customerId, err := c.customerFor(ctx, userId)
+	customerId, err := c.customerFor(ctx, payerId)
 	if err != nil {
 		return "", err
 	}
 	return c.Stripe.CreateCheckoutSession(ctx, customerId, params)
 }
 
-// customerFor is user userId's Stripe customer id, made in Stripe and stored if they have none yet
-func (c Client) customerFor(ctx context.Context, userId uuid.UUID) (string, error) {
+// customerFor is payer payerId's Stripe customer id, made in Stripe and stored if they have none yet
+func (c Client) customerFor(ctx context.Context, payerId uuid.UUID) (string, error) {
 	customer, err := pgtx.Run(ctx, c.Pool, false, func(tx pgx.Tx) (Customer, error) {
-		return c.Store.CustomerForUser(txSession{ctx, tx}, userId)
+		return c.Store.CustomerForPayer(txSession{ctx, tx}, payerId)
 	})
 	if err == nil {
 		return customer.StripeCustomerId, nil
@@ -122,13 +134,13 @@ func (c Client) customerFor(ctx context.Context, userId uuid.UUID) (string, erro
 	if !errors.Is(err, ErrCustomerNotFound) {
 		return "", err
 	}
-	stripeId, err := c.Stripe.CreateCustomer(ctx, userId)
+	stripeId, err := c.Stripe.CreateCustomer(ctx, payerId)
 	if err != nil {
 		return "", err
 	}
 	// a customer stored since the lookup (another click) wins: CreateCustomer returns it and leaves stripeId unstored
 	customer, err = pgtx.Run(ctx, c.Pool, true, func(tx pgx.Tx) (Customer, error) {
-		return c.Store.CreateCustomer(txSession{ctx, tx}, userId, stripeId)
+		return c.Store.CreateCustomer(txSession{ctx, tx}, payerId, stripeId)
 	})
 	if err != nil {
 		return "", err
@@ -163,11 +175,11 @@ func NewStripe(config StripeConfig) (Stripe, error) {
 	return Stripe{client: stripe.NewClient(config.SecretKey, options...)}, nil
 }
 
-// CreateCustomer makes the customer with the user's id in its metadata, so Stripe's dashboard leads back to the user.
+// CreateCustomer makes the customer with the payer's id in its metadata, so Stripe's dashboard leads back to the payer.
 // stripe-go's own retries of the request share a key it makes per call, so a retry doesn't make a second customer.
-func (s Stripe) CreateCustomer(ctx context.Context, userId uuid.UUID) (string, error) {
+func (s Stripe) CreateCustomer(ctx context.Context, payerId uuid.UUID) (string, error) {
 	params := &stripe.CustomerCreateParams{}
-	params.AddMetadata("user_id", userId.String())
+	params.AddMetadata("payer_id", payerId.String())
 	customer, err := s.client.V1Customers.Create(ctx, params)
 	if err != nil {
 		return "", err
@@ -175,11 +187,11 @@ func (s Stripe) CreateCustomer(ctx context.Context, userId uuid.UUID) (string, e
 	return customer.ID, nil
 }
 
-// CreateCheckoutSession starts a session buying one of params.PriceID, or its usage when params.Metered
+// CreateCheckoutSession starts a session buying params.Seats of params.PriceID, or its usage when params.Metered
 func (s Stripe) CreateCheckoutSession(ctx context.Context, stripeCustomerId string, params Params) (string, error) {
 	item := &stripe.CheckoutSessionCreateLineItemParams{Price: stripe.String(params.PriceID)}
 	if !params.Metered {
-		item.Quantity = stripe.Int64(1)
+		item.Quantity = stripe.Int64(max(params.Seats, 1))
 	}
 	session, err := s.client.V1CheckoutSessions.Create(ctx, &stripe.CheckoutSessionCreateParams{
 		Mode:       stripe.String(string(params.Mode)),
