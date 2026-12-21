@@ -1,0 +1,13 @@
+/*
+  The Tailwind entry for uibundle/ui.css, the prebuilt stylesheet for an app with no Tailwind step of its own: Tailwind's
+  theme, preflight and the utilities pkg/ui and pkg/ui/collection render (ui.css's @sources, nothing else: source(none)
+  stops Tailwind from scanning the working directory), and base.css's element styles. Rebuild it with
+  `just build-ui-css` in Factorial's repo; TestBundleCSSIsCurrent fails while it's stale.
+*/
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme" layer(theme);
+@import "tailwindcss/preflight" layer(base);
+@import "tailwindcss/utilities" layer(utilities) source(none);
+
+@import "./ui.css";
+@import "./base.css";

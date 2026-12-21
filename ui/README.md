@@ -18,8 +18,31 @@ It is generic over the app's own query, filter, signal and node types, which the
 
 ## Setup
 
-It needs three things: Tailwind v4 for the classes, the stylesheet and scripts in the page's head, and the asset
-handler mounted.
+**Without a Tailwind build.** `ui.Page` is a whole document: a head with the kit's prebuilt stylesheet
+(`uibundle/ui.css`), `ui.HeadAssets` and Datastar (`uibundle/datastar.js`), a navigation bar and a main area.
+`ui.MountAssets` serves their files under `/uiassets/` and `/uibundle/`, on a chi router or an `http.ServeMux` (another
+router mounts `ui.Assets.Handler()` and `ui.Bundle.Handler()` itself):
+
+```go
+ui.MountAssets(r)
+
+ui.Page(ui.PageProps{
+	Title:        "Notes",
+	HeaderPrefix: web.DefaultHeaderPrefix,
+	Links:        []ui.NavLink{{Label: "Home", Href: "/"}, {Label: "Notes", Href: "/notes", Current: true}},
+	SignOut:      FormEl(Method("post"), Action("/logout"), Button(Type("submit"), Text("Sign out"))),
+}, content)
+```
+
+The prebuilt stylesheet has Tailwind's preflight, the base element styles the kit's sizes assume (`base.css`: a 13px
+root, its font, headings) and the utilities this package, `collection` and `Page` render, no others: an app writing
+classes of its own needs its own Tailwind build, as below. After changing a class here, rebuild it with
+`just build-ui-css` in Factorial's repo (`TestBundleCSSIsCurrent` fails while it's stale). `uibundle/datastar.js` is
+the free build of Datastar, MIT licensed (`uibundle/datastar-LICENSE.txt`): `bundles/datastar.js` at its release's tag in
+`starfederation/datastar`. Datastar Pro's attributes and actions (`data-persist` and others) aren't in it.
+
+**With a Tailwind build**, it needs three things: Tailwind v4 for the classes, the stylesheet and scripts in the page's
+head, and the asset handler mounted.
 
 **Tailwind.** Import `ui.css` from your Tailwind entry, after Tailwind's theme. It brings the color, font and spacing
 tokens the components' classes use, a few component classes (and the collection's `.collection-*` classes, imported
@@ -31,7 +54,8 @@ the components render:
 @import "<path to this package>/ui.css";
 ```
 
-Override a token in your own `@theme` block after the import.
+Override a token in your own `@theme` block after the import. Import `base.css` too for the base element styles the
+kit's sizes assume (a 13px root, its font, headings), unless your app sets its own.
 
 **Head.** `ui.HeadAssets` is the default theme (`uiassets/theme.css`, the CSS variables the tokens resolve to),
 `ui.js` and `presence.js`. Put it before Datastar's script:

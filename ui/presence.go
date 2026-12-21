@@ -11,7 +11,8 @@ import (
 /*
 Presence is where someone else is on a page: their caret in a document, their ring on a data table cell or a data field
 (see uiassets/presence.js), their avatar among the live page's viewers. Each person has one color for all of them, so a
-ring reads as the avatar beside it. The look is shared too, see .presence-* in tailwind.css.
+ring reads as the avatar beside it. The look is shared too: .presence-ring, .presence-labels and .presence-label in
+ui.css, a document's caret in the main app's tailwind.css.
 */
 
 // PRESENCE_INBOX_ID is the element a live page's connection appends others' presence to, see uiassets/presence.js

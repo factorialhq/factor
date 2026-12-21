@@ -1,0 +1,56 @@
+/*
+  Base element styles: a 13px root, its font, links, headings, the selection. pkg/ui's sizes assume them. Imported by the
+  main app's server/tailwind.css and by bundle.css (uibundle/ui.css), not by ui.css: an app with its own Tailwind build
+  imports this file itself if it wants them.
+*/
+@layer base {
+    html {
+        color: var(--text);
+        background: var(--bg);
+        font-family: var(--font-sans);
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+        text-rendering: optimizeLegibility;
+    }
+
+    body {
+        letter-spacing: 0;
+    }
+
+    ::selection {
+        color: var(--accent-fg);
+        background: var(--accent);
+    }
+
+    a:hover {
+        color: var(--link-hover);
+        text-underline-offset: 0.2em;
+        text-decoration: underline;
+    }
+    a:focus-visible {
+        outline: 2px solid var(--ring);
+        outline-offset: 2px;
+        border-radius: 2px;
+    }
+
+    h1 {
+        font-size: var(--text-xl);
+        font-weight: 600;
+        letter-spacing: -0.035em;
+        font-family: var(--font-sans);
+    }
+    h2 {
+        font-size: var(--text-md);
+        font-weight: 600;
+        letter-spacing: var(--tracking-tight);
+        font-family: var(--font-sans);
+    }
+    h3 {
+        font-family: var(--font-sans);
+        font-size: var(--text-xs);
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: var(--tracking-wider);
+        color: var(--text-muted);
+    }
+}

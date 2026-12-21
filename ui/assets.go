@@ -2,6 +2,7 @@ package ui
 
 import (
 	"embed"
+	"net/http"
 
 	"github.com/factorialhq/factor/assets"
 
@@ -15,6 +16,36 @@ var files embed.FS
 // Assets is the kit's browser half, ui.js, presence.js and theme.css, under a content version (see pkg/assets). Mount
 // Assets.Handler() at /uiassets/*.
 var Assets = assets.New(files, "uiassets")
+
+//go:embed uibundle
+var bundleFiles embed.FS
+
+/*
+Bundle is what a page needs besides Assets when the app has no Tailwind build of its own: ui.css, Tailwind compiled from
+bundle.css with the classes this package and collection render (rebuilt by `just build-ui-css`), and datastar.js, the
+free build of Datastar (never Pro: this package is public). Mount Bundle.Handler() at /uibundle/*. Page links both.
+*/
+var Bundle = assets.New(bundleFiles, "uibundle")
+
+// Router is what MountAssets mounts on: a chi.Router or an *http.ServeMux, the two it knows the patterns of
+type Router interface {
+	Handle(pattern string, h http.Handler)
+}
+
+/*
+MountAssets serves Assets under /uiassets/ and Bundle under /uibundle/. An *http.ServeMux gets subtree patterns
+("/uiassets/"); any other Router gets chi's wildcard ones ("/uiassets/*"), so a router with other pattern rules mounts
+Assets.Handler() and Bundle.Handler() itself.
+*/
+func MountAssets(r Router) {
+	// a ServeMux matches a subtree by its trailing slash, where "/uiassets/*" would be a literal path
+	suffix := "*"
+	if _, ok := r.(*http.ServeMux); ok {
+		suffix = ""
+	}
+	r.Handle("/uiassets/"+suffix, Assets.Handler())
+	r.Handle("/uibundle/"+suffix, Bundle.Handler())
+}
 
 type HeadAssetsProps struct {
 	// where presence.js posts focus changes, default /presence
