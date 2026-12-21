@@ -21,7 +21,8 @@ const (
 	// EventTimeout bounds one event's processing: two short transactions, and a read of Stripe between them
 	EventTimeout = 30 * time.Second
 	// EventMaxAttempts runs end an event's job FAILED, about six hours with EventBackoff. The event is then FAILED too,
-	// with why (see Register), and Resend in Stripe's dashboard queues it again (see WebhookHandler).
+	// with why (see Register), and Resend in Stripe's dashboard queues it again (see WebhookHandler). Until then it's
+	// RECEIVED: alert on those too (see Register).
 	EventMaxAttempts = 12
 )
 
@@ -33,6 +34,14 @@ var EventBackoff = jobqueue.Exponential(time.Minute, time.Hour)
 Register has q process the EventJobKind jobs WebhookHandler queues, through client (see Client.ProcessEvent). A job that
 ends FAILED marks its event FAILED with why, unless it was PROCESSED. Until then a failed run leaves the event RECEIVED,
 and a resend queues nothing: the job is still retrying.
+
+An app alerts on events that aren't applied: what Gate lets through, and whom it turns away, waits on them. FAILED ones
+alone would be hours late, as a job retries for about six (EventMaxAttempts), so alert on RECEIVED ones that are minutes
+old too, which also catches a queue that isn't running them. A FAILED event resent from Stripe's dashboard counts from
+when it first arrived. Each attempt's error is its job's last_error (jobs.subject_id is the event's id).
+
+	select count(*) from billing_events
+	where status = 'FAILED' or (status = 'RECEIVED' and received_at < now() - interval '15 minutes')
 */
 func Register(q *jobqueue.Queue, client Client) {
 	q.Handle(EventJobKind, jobqueue.Handler{
@@ -69,7 +78,8 @@ replayed, late or twice store the same thing.
 The read is made outside any transaction. Applying and marking the event PROCESSED then run in one that holds the event's
 row lock. When either step fails, nothing is stored, the event stays as it was and the error is returned: the job keeps
 it as its last_error and retries. Only when the job gives up does Register's hook mark the event FAILED, so a FAILED
-event always needs someone, and one Stripe or the database briefly refused never shows as one. What no retry fixes (a
+event always needs someone, and one Stripe or the database briefly refused never shows as one. A RECEIVED one can need
+someone as well (see Register's alert). What no retry fixes (a
 malformed payload, or one naming a customer of another payer or a payer that doesn't exist) is a jobqueue.Permanent
 error, which fails the job at once.
 

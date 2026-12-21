@@ -18,6 +18,9 @@ var (
 	ErrEventNotFound = errors.New("billing: event not found")
 	// ErrSubscriptionNotFound is a subscription the payer doesn't have, or that has ended
 	ErrSubscriptionNotFound = errors.New("billing: subscription not found")
+	// ErrSubscriptionUnpaid is a subscription neither active nor trialing (past_due, unpaid, ...), whose seats SetSeats
+	// leaves until it's paid
+	ErrSubscriptionUnpaid = errors.New("billing: subscription isn't paid up")
 )
 
 // Customer is a billing_customers row: payer PayerId's Stripe customer. A payer is whoever the app bills, a user
@@ -29,7 +32,7 @@ type Customer struct {
 	CreatedAt        time.Time `db:"created_at"`
 }
 
-// EventStatus is how far a webhook event got: stored, processed, or its last processing failed
+// EventStatus is how far a webhook event got: stored (and maybe being retried), processed, or its job gave up on it
 type EventStatus string
 
 const (
@@ -51,14 +54,8 @@ type InsertedEvent struct {
 	Id uuid.UUID
 	// New is whether this delivery stored the event: false when Stripe sent it before
 	New bool
-	// Status is the stored event's: RECEIVED when new, else what its last processing left
+	// Status is the stored event's: RECEIVED when new, else how far its processing got
 	Status EventStatus
-}
-
-// NeedsProcessing is whether the event still has to be processed: it's new, its processing failed, or it was stored
-// but never marked
-func (e InsertedEvent) NeedsProcessing() bool {
-	return e.Status != EventProcessed
 }
 
 // Event is a stored billing_events row, as the processor reads it
@@ -117,20 +114,12 @@ type Store interface {
 	GetByStripeId(session psql.Session, stripeCustomerId string) (Customer, error)
 
 	// InsertEvent stores a webhook event as RECEIVED and returns its id, whether it's new and its stored status. When
-	// Stripe sent it before, the stored one is left as it was; it still NeedsProcessing unless it was PROCESSED. It
-	// locks the event's row until the session's transaction ends, and a redelivery waits for that. A caller that
-	// processes the event as it stores it must insert, process and MarkEvent in one transaction: then a redelivery sees
-	// how the first one's processing ended instead of processing it at the same time. (WebhookHandler doesn't process:
-	// it stores the event and queues a job in one short transaction.) Two rules follow, since the lock is held throughout:
-	//   - run processing in a savepoint, and on its error roll back to the savepoint, then MarkEvent FAILED and commit.
-	//     Returning the error instead rolls back the whole transaction, the event row and FAILED mark with it.
-	//   - make no Stripe API calls inside it: a slow call would hold the lock (and a connection) while redeliveries queue
-	//     behind it. Read from Stripe before the transaction, as ProcessEvent does.
+	// Stripe sent it before, the stored one is left as it was. It locks the event's row until the session's transaction
+	// ends, and a redelivery waits for processing that holds the lock (see LockEvent), so it sees how that ended.
 	InsertEvent(session psql.Session, event EventInsert) (InsertedEvent, error)
 	// MarkEvent sets the status of event stripeEventId: PROCESSED or FAILED stamp processed_at, and FAILED keeps
 	// errorMessage (required) as last_error; RECEIVED puts it back to unprocessed. ErrEventNotFound when it was never
-	// stored. Marking FAILED after processing failed needs the savepoint InsertEvent describes: in a transaction the
-	// failure aborted, or one the caller then rolls back, the mark is lost.
+	// stored.
 	MarkEvent(session psql.Session, stripeEventId string, status EventStatus, errorMessage string) error
 	// LockEvent is the stored event with billing_events id id, or ErrEventNotFound. It locks the event's row until the
 	// session's transaction ends, as InsertEvent does: a redelivery waits for the processing holding it.
@@ -227,8 +216,8 @@ func (Postgres) InsertEvent(session psql.Session, event EventInsert) (InsertedEv
 	if len(inserted) == 1 {
 		return InsertedEvent{Id: inserted[0].Id, New: true, Status: inserted[0].Status}, nil
 	}
-	// for update: waits for a transaction still processing the event (one reprocessing it after a FAILED holds this
-	// lock), so the status read is how that processing ended
+	// for update: waits for a transaction still processing the event (ProcessEvent's holds this lock while it applies
+	// it), so the status read is how that processing ended
 	found, err := psql.One[stored](session, psql.Select(psql.Raw("id"), psql.Raw("status")).From(psql.Raw(eventsTable)).
 		Where(psql.Raw("stripe_event_id").EQ(psql.Arg(event.StripeEventId))).ForUpdate())
 	if err != nil {

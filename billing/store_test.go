@@ -232,8 +232,8 @@ func TestEvents(t *testing.T) {
 	payload := json.RawMessage(`{"id": "evt_1", "type": "checkout.session.completed"}`)
 
 	first := must(store.InsertEvent(s, EventInsert{StripeEventId: "evt_1", Type: "checkout.session.completed", Payload: payload}))(t)
-	if first.Id == uuid.Nil || first != (InsertedEvent{Id: first.Id, New: true, Status: EventReceived}) || !first.NeedsProcessing() {
-		t.Fatalf("want the first delivery new and needing processing, got %+v", first)
+	if first.Id == uuid.Nil || first != (InsertedEvent{Id: first.Id, New: true, Status: EventReceived}) {
+		t.Fatalf("want the first delivery new and RECEIVED, got %+v", first)
 	}
 	var storedId uuid.UUID
 	noErr(t, s.tx.QueryRow(s.ctx, "select id from billing_events where stripe_event_id = 'evt_1'").Scan(&storedId))
@@ -241,8 +241,8 @@ func TestEvents(t *testing.T) {
 		t.Fatalf("want the stored row's id %s, got %s", storedId, first.Id)
 	}
 	// stored but never marked, e.g. the process died: Stripe's retry processes it
-	if got := must(store.InsertEvent(s, EventInsert{StripeEventId: "evt_1", Type: "other", Payload: json.RawMessage(`{}`)}))(t); got != (InsertedEvent{Id: first.Id, Status: EventReceived}) || !got.NeedsProcessing() {
-		t.Fatalf("want an unmarked redelivery not new but needing processing, got %+v", got)
+	if got := must(store.InsertEvent(s, EventInsert{StripeEventId: "evt_1", Type: "other", Payload: json.RawMessage(`{}`)}))(t); got != (InsertedEvent{Id: first.Id, Status: EventReceived}) {
+		t.Fatalf("want an unmarked redelivery not new and RECEIVED, got %+v", got)
 	}
 	got := readEvent(t, s, "evt_1")
 	if got.Status != EventReceived || got.Type != "checkout.session.completed" || !got.ProcessedAt.IsNull() || !got.LastError.IsNull() {
@@ -254,8 +254,8 @@ func TestEvents(t *testing.T) {
 	}
 
 	noErr(t, store.MarkEvent(s, "evt_1", EventProcessed, ""))
-	if got := must(store.InsertEvent(s, EventInsert{StripeEventId: "evt_1", Type: "other", Payload: json.RawMessage(`{}`)}))(t); got != (InsertedEvent{Id: first.Id, Status: EventProcessed}) || got.NeedsProcessing() {
-		t.Fatalf("want a processed redelivery not new and not needing processing, got %+v", got)
+	if got := must(store.InsertEvent(s, EventInsert{StripeEventId: "evt_1", Type: "other", Payload: json.RawMessage(`{}`)}))(t); got != (InsertedEvent{Id: first.Id, Status: EventProcessed}) {
+		t.Fatalf("want a processed redelivery not new and PROCESSED, got %+v", got)
 	}
 	if got := readEvent(t, s, "evt_1"); got.Status != EventProcessed || got.Type != "checkout.session.completed" || got.ProcessedAt.IsNull() {
 		t.Fatalf("want a second delivery to leave the stored event, got %+v", got)
@@ -269,8 +269,8 @@ func TestEvents(t *testing.T) {
 	if got := readEvent(t, s, "evt_2"); got.Status != EventFailed || got.ProcessedAt.IsNull() || got.LastError.GetOrZero() != "no customer cus_x" {
 		t.Fatalf("failed: got %+v", got)
 	}
-	if got := must(store.InsertEvent(s, EventInsert{StripeEventId: "evt_2", Type: "other", Payload: payload}))(t); got != (InsertedEvent{Id: second.Id, Status: EventFailed}) || !got.NeedsProcessing() {
-		t.Fatalf("want a failed redelivery needing processing again, got %+v", got)
+	if got := must(store.InsertEvent(s, EventInsert{StripeEventId: "evt_2", Type: "other", Payload: payload}))(t); got != (InsertedEvent{Id: second.Id, Status: EventFailed}) {
+		t.Fatalf("want a failed redelivery to find it FAILED, got %+v", got)
 	}
 	noErr(t, store.MarkEvent(s, "evt_2", EventReceived, ""))
 	if got := readEvent(t, s, "evt_2"); got.Status != EventReceived || !got.ProcessedAt.IsNull() || !got.LastError.IsNull() {
@@ -326,7 +326,7 @@ func TestEventRedeliveryWaitsForProcessing(t *testing.T) {
 
 	// Stripe's retry reprocesses it, and another retry arrives meanwhile
 	first, second := begin(), begin()
-	if got := must(store.InsertEvent(first, insert))(t); !got.NeedsProcessing() {
+	if got := must(store.InsertEvent(first, insert))(t); got.Status != EventFailed {
 		t.Fatalf("want the failed event reprocessed, got %+v", got)
 	}
 	done := make(chan InsertedEvent, 1)
@@ -346,7 +346,7 @@ func TestEventRedeliveryWaitsForProcessing(t *testing.T) {
 	}
 	noErr(t, store.MarkEvent(first, insert.StripeEventId, EventProcessed, ""))
 	noErr(t, first.tx.Commit(ctx))
-	if got := <-done; got != (InsertedEvent{Id: stored.Id, Status: EventProcessed}) || got.NeedsProcessing() {
+	if got := <-done; got != (InsertedEvent{Id: stored.Id, Status: EventProcessed}) {
 		t.Fatalf("want the second delivery to see the first's processing, got %+v", got)
 	}
 }

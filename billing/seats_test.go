@@ -58,29 +58,36 @@ func TestSetSeats(t *testing.T) {
 	}
 }
 
-// Stripe's side sends the item's new quantity, prorated (the prorations invoiced monthly when the period is over a month,
-// unless they're on a schedule already), and nothing when it already has it, the price is metered, there are several items
-// or it has ended
+// Stripe's side sends the item's new quantity, prorated (the prorations invoiced monthly when the price bills less often,
+// unless they're on a schedule already, and the schedule cleared when it bills monthly), and nothing when it already
+// has it, the price is metered, there are several items, it isn't paid up or it has ended
 func TestStripeSetSeats(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
 		quantity, usage string
 		others          string // items after the first
 		status          string
-		days            int    // the period's length
+		interval        string // the price's
+		count           int    // the price's interval_count
 		scheduled       string // the pending_invoice_item_interval it has
 		updated         bool   // whether an update is sent
-		interval        string // the update's pending_invoice_item_interval, "" for none
-		fails           bool
+		sets            string // the update's pending_invoice_item_interval[interval], "" for none
+		unsets          bool   // whether the update clears pending_invoice_item_interval
+		err             error  // nil for none, errAny for one that's no sentinel
 	}{
-		"monthly":   {"3", "licensed", "", "active", 31, "null", true, "", false},
-		"yearly":    {"3", "licensed", "", "active", 365, "null", true, "month", false},
-		"fewer":     {"9", "licensed", "", "active", 365, "null", true, "month", false},
-		"scheduled": {"3", "licensed", "", "active", 365, `{"interval": "month", "interval_count": 1}`, true, "", false},
-		"same":      {"5", "licensed", "", "active", 31, "null", false, "", false},
-		"metered":   {"null", "metered", "", "active", 31, "null", false, "", true},
-		"several":   {"3", "licensed", `, {"id": "si_addon", "quantity": 1}`, "active", 31, "null", false, "", true},
-		"ended":     {"3", "licensed", "", "canceled", 31, "null", false, "", true},
+		"monthly":     {"3", "licensed", "", "active", "month", 1, "null", true, "", false, nil},
+		"yearly":      {"3", "licensed", "", "active", "year", 1, "null", true, "month", false, nil},
+		"fewer":       {"9", "licensed", "", "active", "year", 1, "null", true, "month", false, nil},
+		"quarterly":   {"3", "licensed", "", "active", "month", 3, "null", true, "month", false, nil},
+		"trial":       {"3", "licensed", "", "trialing", "year", 1, "null", true, "month", false, nil},
+		"scheduled":   {"3", "licensed", "", "active", "year", 1, `{"interval": "month", "interval_count": 1}`, true, "", false, nil},
+		"now monthly": {"3", "licensed", "", "active", "month", 1, `{"interval": "month", "interval_count": 1}`, true, "", true, nil},
+		"same":        {"5", "licensed", "", "active", "month", 1, "null", false, "", false, nil},
+		"metered":     {"null", "metered", "", "active", "month", 1, "null", false, "", false, errAny},
+		"several":     {"3", "licensed", `, {"id": "si_addon", "quantity": 1}`, "active", "month", 1, "null", false, "", false, errAny},
+		"past due":    {"3", "licensed", "", "past_due", "year", 1, "null", false, "", false, ErrSubscriptionUnpaid},
+		"unpaid":      {"3", "licensed", "", "unpaid", "year", 1, "null", false, "", false, ErrSubscriptionUnpaid},
+		"ended":       {"3", "licensed", "", "canceled", "month", 1, "null", false, "", false, ErrSubscriptionNotFound},
 	} {
 		var updates []url.Values
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -95,21 +102,26 @@ func TestStripeSetSeats(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w, `{"id": "sub_1", "object": "subscription", "status": %q, "pending_invoice_item_interval": %s, "items": {"object": "list", "data": [
-  {"id": "si_seats", "quantity": %s, "current_period_start": 1765000000, "current_period_end": %d, "price": {"id": "price_team", "recurring": {"usage_type": %q}}}%s]}}`, c.status, c.scheduled, c.quantity, 1765000000+c.days*86400, c.usage, c.others)
+  {"id": "si_seats", "quantity": %s, "price": {"id": "price_team", "recurring": {"usage_type": %q, "interval": %q, "interval_count": %d}}}%s]}}`,
+				c.status, c.scheduled, c.quantity, c.usage, c.interval, c.count, c.others)
 		}))
 		defer server.Close()
 		api := must(NewStripe(StripeConfig{SecretKey: "sk_test_fake", URL: server.URL}))(t)
-		if err := api.SetSeats(context.Background(), "sub_1", 5); (err != nil) != c.fails || (c.status == "canceled") != errors.Is(err, ErrSubscriptionNotFound) {
-			t.Errorf("%s: got %v, want an error %t", name, err, c.fails)
+		err := api.SetSeats(context.Background(), "sub_1", 5)
+		if (err != nil) != (c.err != nil) || c.err != nil && c.err != errAny && !errors.Is(err, c.err) {
+			t.Errorf("%s: got %v, want %v", name, err, c.err)
 		}
 		if (len(updates) == 1) != c.updated || len(updates) > 1 {
 			t.Errorf("%s: got updates %v, want one: %t", name, updates, c.updated)
 		}
 		for _, form := range updates {
 			if form.Get("items[0][id]") != "si_seats" || form.Get("items[0][quantity]") != "5" || form.Get("proration_behavior") != "create_prorations" ||
-				form.Get("pending_invoice_item_interval[interval]") != c.interval {
+				form.Get("pending_invoice_item_interval[interval]") != c.sets || form.Has("pending_invoice_item_interval") != c.unsets {
 				t.Errorf("%s: got %v", name, form)
 			}
 		}
 	}
 }
+
+// errAny is a test's want of some error, no sentinel in particular
+var errAny = errors.New("any error")

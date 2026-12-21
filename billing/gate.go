@@ -17,16 +17,18 @@ import (
 DefaultAccessStatuses are the Stripe subscription statuses Gate lets through when it's given none:
   - active: paid up.
   - trialing: in a trial Stripe granted.
-  - past_due: a renewal payment failed and Stripe is retrying it, so access doesn't end at the first declined card. It
-    ends when Stripe moves the subscription on to canceled or unpaid after its last retry, which it does only when the
-    Stripe account's failed-payment setting says so: set it to cancel the subscription or mark it unpaid, as its other
-    choice leaves the subscription past_due, and Gate would let a payer who never pays through for good.
+  - past_due: a payment failed and Stripe is retrying it, so access doesn't end at the first declined card. It ends when
+    Stripe moves the subscription on after its last retry, which it does only when the Stripe account's failed-payment
+    setting says so. Set it to mark the subscription unpaid: paying the invoice later makes it active again. Cancelling
+    is final, which a declined seat change (see Client.SetSeats) would make the end of a year already paid for. Leaving
+    it past_due, the setting's other choice, lets a payer who never pays through for good.
 
 Not: incomplete (the first payment hasn't gone through), incomplete_expired, unpaid, paused (a trial that ended without
 a payment method) and canceled. A subscription set to cancel at its period end stays active until then, and Stripe
 cancels it at that end, so Gate goes by the status and doesn't look at dates. That holds as long as Stripe's events get
-applied: one ending a subscription that never is (its billing_events row FAILED, or the webhook endpoint disabled)
-leaves the access it should have ended, so an app should alert on FAILED billing events.
+applied: one ending a subscription that never is (its billing_events row FAILED or stuck RECEIVED, or the webhook
+endpoint disabled) leaves the access it should have ended, and one starting it keeps a paying payer out, so an app
+alerts on events not applied (see Register).
 */
 var DefaultAccessStatuses = []string{"active", "trialing", "past_due"}
 

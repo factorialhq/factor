@@ -1,6 +1,6 @@
 -- Stripe webhook events as they arrive, stored before they're processed. Stripe sends an event again until it's
--- answered, and sometimes after, so its id is unique: a second delivery finds the row, and is processed again only if
--- the row isn't PROCESSED (its processing failed, or never finished).
+-- answered, and sometimes after, so its id is unique: a second delivery finds the row, and queues it again only when
+-- it's FAILED (its job gave up).
 create table billing_events(
     id uuid primary key default uuidv7(),
     stripe_event_id text not null,
@@ -10,9 +10,9 @@ create table billing_events(
     payload jsonb not null,
     status text not null default 'RECEIVED',
     received_at timestamptz not null default now(),
-    -- when it was last processed, PROCESSED or FAILED
+    -- when it was PROCESSED, or its job gave up and left it FAILED
     processed_at timestamptz,
-    -- why the last processing FAILED
+    -- why its job gave up, when FAILED
     last_error text,
     check (stripe_event_id != ''),
     check (status in ('RECEIVED', 'PROCESSED', 'FAILED')),
