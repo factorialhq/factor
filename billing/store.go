@@ -121,11 +121,11 @@ type Store interface {
 	// locks the event's row until the session's transaction ends, and a redelivery waits for that. A caller that
 	// processes the event as it stores it must insert, process and MarkEvent in one transaction: then a redelivery sees
 	// how the first one's processing ended instead of processing it at the same time. (WebhookHandler doesn't process:
-	// it stores the event and queues a job in one short transaction.) Two rules follow, since the lock is held
-	// throughout: - run processing in a savepoint, and on its error roll back to the savepoint, then MarkEvent FAILED
-	// and commit. Returning the error instead rolls back the whole transaction, the event row and FAILED mark with it.
-	// - make no Stripe API calls inside it: a slow call would hold the lock (and a connection) while redeliveries queue
-	// behind it. Read from Stripe before the transaction, as ProcessEvent does.
+	// it stores the event and queues a job in one short transaction.) Two rules follow, since the lock is held throughout:
+	//   - run processing in a savepoint, and on its error roll back to the savepoint, then MarkEvent FAILED and commit.
+	//     Returning the error instead rolls back the whole transaction, the event row and FAILED mark with it.
+	//   - make no Stripe API calls inside it: a slow call would hold the lock (and a connection) while redeliveries queue
+	//     behind it. Read from Stripe before the transaction, as ProcessEvent does.
 	InsertEvent(session psql.Session, event EventInsert) (InsertedEvent, error)
 	// MarkEvent sets the status of event stripeEventId: PROCESSED or FAILED stamp processed_at, and FAILED keeps
 	// errorMessage (required) as last_error; RECEIVED puts it back to unprocessed. ErrEventNotFound when it was never

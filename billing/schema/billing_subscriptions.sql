@@ -1,5 +1,5 @@
--- A customer's Stripe subscriptions, as last read from Stripe, which each of their webhook events has done. Stripe is the source of truth; a row
--- is a copy kept so a request can check access without calling it.
+-- A customer's Stripe subscriptions, as last read from Stripe, which each of their webhook events has done. Stripe is
+-- the source of truth; a row is a copy kept so a request can check access without calling it.
 create table billing_subscriptions(
     id uuid primary key default uuidv7(),
     customer_id uuid not null references billing_customers(id),

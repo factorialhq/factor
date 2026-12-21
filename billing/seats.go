@@ -21,9 +21,13 @@ with several items (made outside CreateCheckoutSession, which sells one) is refu
 seats.
 
 Stripe prorates the rest of the period. Billed monthly or more often, that goes on the next invoice. Billed less often
-(yearly), it's invoiced now, as the next invoice can be a year away and an immediate cancellation never sends it: added
-seats are charged at once, removed ones credited to the customer's balance. A charge that fails leaves the seats
-changed and the subscription past_due, for Stripe to retry as it does a renewal.
+(yearly), the next invoice can be a year away, so SetSeats has Stripe invoice the subscription's prorations monthly (its
+pending_invoice_item_interval, unless it has one already). Not at once: a team joining over an afternoon would be a
+charge for each pass of the job below, and Stripe refuses more than 20 invoices a day for a subscription. An immediate
+cancellation never sends the prorations still waiting.
+
+A seat invoice that can't be charged makes the subscription past_due, as a failed renewal does, and so may end a year
+already paid for when Stripe's retries run out. An app selling yearly seats should warn its payer before then.
 
 It sets the number rather than adding to it, and does nothing when Stripe already has it, so calling it again is safe.
 Don't call it inside a transaction, as it waits on Stripe. The stored Seats follow through Stripe's webhook event.
@@ -37,9 +41,12 @@ it finds to fix, for an app whose orgs pay for their members (add a price filter
 	from billing_subscriptions s
 	join billing_customers c on c.id = s.customer_id
 	join org_members m on m.org_id = c.payer_id
-	where s.status in ('active', 'trialing', 'past_due')
+	where s.status in ('active', 'trialing')
 	group by c.payer_id, s.id
 	having count(*) <> s.seats
+
+It leaves past_due out: Stripe credits a removed seat for the rest of the period even when that was never paid for. The
+first pass after the payer pays catches up.
 
 Leave changing quantities off in Stripe's portal settings (its default): a customer could lower their own seats, until
 the next pass puts them back.
@@ -67,13 +74,9 @@ func (s Stripe) GetSubscription(ctx context.Context, stripeSubscriptionId string
 	return s.client.V1Subscriptions.Retrieve(ctx, stripeSubscriptionId, nil)
 }
 
-// prorationBehavior is how Stripe bills a seat change on item: on the next invoice when its period is a month at most,
-// else on one of its own now
-func prorationBehavior(item *stripe.SubscriptionItem) string {
-	if time.Duration(item.CurrentPeriodEnd-item.CurrentPeriodStart)*time.Second > 31*24*time.Hour {
-		return "always_invoice"
-	}
-	return "create_prorations"
+// overAMonth is whether item's period is longer than a month, so its next invoice is too far off to carry a seat change
+func overAMonth(item *stripe.SubscriptionItem) bool {
+	return time.Duration(item.CurrentPeriodEnd-item.CurrentPeriodStart)*time.Second > 31*24*time.Hour
 }
 
 // SetSeats reads the subscription for its item and sets that item's quantity when it's another number
@@ -96,9 +99,16 @@ func (s Stripe) SetSeats(ctx context.Context, stripeSubscriptionId string, seats
 	if item.Quantity == seats {
 		return nil
 	}
-	_, err = s.client.V1Subscriptions.Update(ctx, stripeSubscriptionId, &stripe.SubscriptionUpdateParams{
+	params := &stripe.SubscriptionUpdateParams{
 		Items:             []*stripe.SubscriptionUpdateItemParams{{ID: stripe.String(item.ID), Quantity: stripe.Int64(seats)}},
-		ProrationBehavior: stripe.String(prorationBehavior(item)),
-	})
+		ProrationBehavior: stripe.String("create_prorations"),
+	}
+	// only when unset: setting it again could put off the invoice it has scheduled
+	if overAMonth(item) && subscription.PendingInvoiceItemInterval == nil {
+		params.PendingInvoiceItemInterval = &stripe.SubscriptionUpdatePendingInvoiceItemIntervalParams{
+			Interval: stripe.String(string(stripe.SubscriptionPendingInvoiceItemIntervalIntervalMonth)),
+		}
+	}
+	_, err = s.client.V1Subscriptions.Update(ctx, stripeSubscriptionId, params)
 	return err
 }

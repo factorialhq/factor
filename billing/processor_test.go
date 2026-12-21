@@ -192,14 +192,15 @@ func wantProcessed(t *testing.T, stripeEventId string) {
 	}
 }
 
-// wantFailed checks err is the processing error, Permanent or not as permanent, and stored as the event's last_error
+// wantFailed checks err is the processing error, Permanent or not as permanent, and that the event is left RECEIVED: only
+// its job giving up makes it FAILED (see TestRegisterRunsEvents)
 func wantFailed(t *testing.T, err error, permanent bool, stripeEventId string, contains string) {
 	t.Helper()
 	if err == nil || isPermanent(err) != permanent || !strings.Contains(err.Error(), contains) {
 		t.Fatalf("want an error containing %q, permanent %t, got %v (permanent %t)", contains, permanent, err, isPermanent(err))
 	}
-	if got := committedEvent(t, stripeEventId); got.Status != EventFailed || got.LastError.GetOrZero() != err.Error() {
-		t.Fatalf("want event %s FAILED with %q, got %+v", stripeEventId, err, got)
+	if got := committedEvent(t, stripeEventId); got.Status != EventReceived || !got.LastError.IsNull() {
+		t.Fatalf("want event %s left RECEIVED, got %+v", stripeEventId, got)
 	}
 }
 
@@ -368,7 +369,7 @@ func TestProcessSubscriptionReadsOverlap(t *testing.T) {
 	}
 }
 
-// a read of Stripe that fails leaves the event FAILED and to be retried
+// a read of Stripe that fails leaves the event to be retried
 func TestProcessSubscriptionUnreadable(t *testing.T) {
 	t.Parallel()
 	customer := committedCustomer(t, committedPayer(t), stripeId("cus"))
@@ -522,8 +523,8 @@ func TestRegisterRunsEvents(t *testing.T) {
 		t.Fatalf("want the event FAILED, got %+v", got)
 	}
 
-	// a job failing outside ProcessEvent's savepoint (timeouts, lost connections) records nothing on the event: when the
-	// queue gives up on it, the event is FAILED with why, so a resend queues it again
+	// a failed run records nothing on the event: when the queue gives up on its job, the event is FAILED with why, so a
+	// resend queues it again
 	id, evt = storeEvent(t, stripe.EventTypeCheckoutSessionCompleted, at, checkoutFixture(stripe.CheckoutSessionModeSubscription, stripeId("cus"), payer.String()))
 	_, err := pgtx.Run(t.Context(), testPool, true, func(tx pgx.Tx) (int64, error) {
 		return jobqueue.Enqueue(txSession{t.Context(), tx}, jobqueue.Job{Kind: EventJobKind, SubjectId: id, DedupeKey: evt})

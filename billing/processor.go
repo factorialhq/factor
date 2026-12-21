@@ -30,9 +30,9 @@ const (
 var EventBackoff = jobqueue.Exponential(time.Minute, time.Hour)
 
 /*
-Register has q process the EventJobKind jobs WebhookHandler queues, through client (see Client.ProcessEvent). A job that ends FAILED marks its event FAILED with why, unless it was PROCESSED: a failure ProcessEvent couldn't record itself
-(its transaction rolled back, it timed out, or the queue gave up on it) would otherwise leave the event RECEIVED, which
-a resend doesn't queue again.
+Register has q process the EventJobKind jobs WebhookHandler queues, through client (see Client.ProcessEvent). A job that
+ends FAILED marks its event FAILED with why, unless it was PROCESSED. Until then a failed run leaves the event RECEIVED,
+and a resend queues nothing: the job is still retrying.
 */
 func Register(q *jobqueue.Queue, client Client) {
 	q.Handle(EventJobKind, jobqueue.Handler{
@@ -66,11 +66,12 @@ what's stored. Reads are ordered instead, by when each started: every change has
 change, so the last one to start has seen them all, and one that started earlier but finishes later is ignored. Events
 replayed, late or twice store the same thing.
 
-The read is made outside any transaction. Applying then runs in one that holds the event's row lock, in a savepoint:
-when it, or the read, fails, the event is marked FAILED with the error as its last_error and the error is returned so
-the job retries. What no retry fixes (a malformed payload, or one naming a customer of another payer or a payer that
-doesn't exist) is a jobqueue.Permanent error. A failure outside the savepoint rolls everything back and leaves the event
-as it was, for the job's retry; when the job ends FAILED, Register's hook marks the event FAILED.
+The read is made outside any transaction. Applying and marking the event PROCESSED then run in one that holds the event's
+row lock. When either step fails, nothing is stored, the event stays as it was and the error is returned: the job keeps
+it as its last_error and retries. Only when the job gives up does Register's hook mark the event FAILED, so a FAILED
+event always needs someone, and one Stripe or the database briefly refused never shows as one. What no retry fixes (a
+malformed payload, or one naming a customer of another payer or a payer that doesn't exist) is a jobqueue.Permanent
+error, which fails the job at once.
 
 Only subscription events change a subscription. Stripe sends one whenever its status or period changes. An invoice event
 (paid, payment failed) is marked PROCESSED and changes nothing: what it does to the subscription comes with the
@@ -84,35 +85,22 @@ func (c Client) ProcessEvent(ctx context.Context, eventId uuid.UUID) error {
 	if err != nil || event.Status == EventProcessed {
 		return err
 	}
-	apply, applyErr := c.prepareEvent(ctx, event)
+	apply, err := c.prepareEvent(ctx, event)
+	if err != nil {
+		return err
+	}
 	_, err = inEventTx(ctx, c, eventId, func(tx pgx.Tx, event Event) (struct{}, error) {
 		// processed by another job since
 		if event.Status == EventProcessed {
-			applyErr = nil
 			return struct{}{}, nil
 		}
-		if applyErr == nil {
-			savepoint, err := tx.Begin(ctx)
-			if err != nil {
-				return struct{}{}, err
-			}
-			if applyErr = apply(txSession{ctx, savepoint}); applyErr == nil {
-				if err := savepoint.Commit(ctx); err != nil {
-					return struct{}{}, err
-				}
-				return struct{}{}, c.Store.MarkEvent(txSession{ctx, tx}, event.StripeEventId, EventProcessed, "")
-			}
-			if err := savepoint.Rollback(ctx); err != nil {
-				return struct{}{}, err
-			}
+		session := txSession{ctx, tx}
+		if err := apply(session); err != nil {
+			return struct{}{}, err
 		}
-		return struct{}{}, c.Store.MarkEvent(txSession{ctx, tx}, event.StripeEventId, EventFailed, applyErr.Error())
+		return struct{}{}, c.Store.MarkEvent(session, event.StripeEventId, EventProcessed, "")
 	})
-	if err != nil {
-		// both: a read of Stripe that used up the context fails the transaction too
-		return errors.Join(applyErr, err)
-	}
-	return applyErr
+	return err
 }
 
 // inEventTx runs f in a transaction of its own that holds event eventId's row lock
@@ -200,7 +188,7 @@ func applyCheckout(session psql.Session, store Store, event Event, checkout stri
 		return malformed(event, "customer %s isn't stored and the session names no payer", stripeCustomerId)
 	case errors.Is(err, ErrCustomerNotFound):
 		if customer, err = store.CreateCustomer(session, payerId, stripeCustomerId); err != nil {
-			// it aborts the transaction, which ProcessEvent's savepoint rolls back
+			// it aborts the transaction, which ProcessEvent rolls back on any error
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23503" { // foreign_key_violation: the app's on payer_id
 				return malformed(event, "client_reference_id %s is no payer", payerId)

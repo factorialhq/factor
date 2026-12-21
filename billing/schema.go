@@ -24,7 +24,8 @@ into the app's schema directory and lists them in its schema order between "# bi
 A change here reaches the database through the app's next generated migration.
 
 Except a rename, which a generated migration makes a dropped column and an empty new one. billing_customers.payer_id was
-user_id before 2026-12-20, and billing_subscriptions.read_at was stripe_updated_at: an app that has those columns writes its migration by hand, so its customers stay linked.
+user_id before 2026-12-20, and billing_subscriptions.read_at was stripe_updated_at: an app that has those columns writes
+its migration by hand, so its customers stay linked.
 
 	alter table billing_customers rename column user_id to payer_id;
 	alter table billing_customers rename constraint billing_customers_user_id_key to billing_customers_payer_id_key;
