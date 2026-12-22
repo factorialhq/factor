@@ -47,6 +47,12 @@ type Config struct {
 	// GoogleIssuer is the OIDC issuer Google sign-in discovers, idp.GOOGLE_ISSUER when "". Not a setting: tests point
 	// it at a stub provider
 	GoogleIssuer string
+	// LiveTickInterval is how often live pages (the notes list) read what they show, live.DefaultTickInterval when 0.
+	// Not a setting: tests shorten it
+	LiveTickInterval time.Duration
+	// LiveSessionsInterval is how often open live pages' viewers are checked, still signed in and still allowed to read
+	// what they show, app.LIVE_SESSIONS_INTERVAL when 0. Not a setting: tests shorten it
+	LiveSessionsInterval time.Duration
 	// Storage is the backend uploaded files are kept in: STORAGE_LOCAL, files in StorageDir, or STORAGE_S3, the bucket
 	// in FileStorage
 	Storage    string

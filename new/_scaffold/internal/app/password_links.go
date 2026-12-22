@@ -51,8 +51,10 @@ const (
 	// PASSWORD_LINK_LIFETIME is how long a password link works after it was sent
 	PASSWORD_LINK_LIFETIME = time.Hour
 
-	// passwordLinkPageCSP lets the page's inline script read the link's fragment and post its form, nothing else
-	passwordLinkPageCSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+	// passwordLinkPageCSP lets the page's inline script read the link's fragment and post its form, and the layout
+	// (ui.Page) load its own stylesheets and scripts, nothing else
+	passwordLinkPageCSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self'; form-action 'self'; " +
+		"frame-ancestors 'none'; base-uri 'none'"
 )
 
 const MESSAGE_LINK_INVALID = "This link can't set a password: it expired, was used already, or went to another email."

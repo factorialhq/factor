@@ -29,7 +29,7 @@ var ORG_TABLES = []string{"orgs", "memberships", "roles", "permissions", "role_p
 func newOrgApp(t *testing.T) (http.Handler, *pgxpool.Pool) {
 	t.Helper()
 	cfg, pool := newDatabase(t)
-	return app.Router(cfg, pool, &mail.Fake{}, newStore(t)), pool
+	return newRouter(t, cfg, pool, &mail.Fake{}, newStore(t)), pool
 }
 
 // try runs fn in a transaction on pool in scope, committed when fn succeeds, and returns what it did

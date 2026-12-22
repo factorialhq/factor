@@ -56,7 +56,7 @@ func TestFiles(t *testing.T) {
 	t.Parallel()
 	cfg, pool := newDatabase(t)
 	store := newStore(t)
-	handler := app.Router(cfg, pool, &mail.Fake{}, store)
+	handler := newRouter(t, cfg, pool, &mail.Fake{}, store)
 	orgA := newOrg(t, pool, "Org A", "member", app.FilesRead, app.FilesWrite)
 	orgB := newOrg(t, pool, "Org B", "member", app.FilesRead, app.FilesWrite)
 	orgA.addMember(t, pool, user(t, pool, USER_EMAIL))
@@ -162,7 +162,7 @@ func TestFilePermissions(t *testing.T) {
 func TestSyncOwnerPermissions(t *testing.T) {
 	t.Parallel()
 	cfg, pool := newDatabase(t)
-	handler := app.Router(cfg, pool, &mail.Fake{}, newStore(t))
+	handler := newRouter(t, cfg, pool, &mail.Fake{}, newStore(t))
 	org := newOrg(t, pool, "Org", app.OWNER_ROLE, app.NotesRead)
 	org.addMember(t, pool, user(t, pool, USER_EMAIL))
 	member := in(t, pool, org.scope, func(s app.Session) (uuid.UUID, error) {

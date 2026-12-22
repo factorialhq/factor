@@ -1,7 +1,8 @@
 /*
   The Tailwind entry for uibundle/ui.css, the prebuilt stylesheet for an app with no Tailwind step of its own: Tailwind's
   theme, preflight and the utilities pkg/ui and pkg/ui/collection render (ui.css's @sources, nothing else: source(none)
-  stops Tailwind from scanning the working directory), and base.css's element styles. Rebuild it with
+  stops Tailwind from scanning the working directory), base.css's element styles, and page.css's, for elements with no
+  class on Page. Rebuild it with
   `just build-ui-css` in Factorial's repo; TestBundleCSSIsCurrent fails while it's stale.
 */
 @layer theme, base, components, utilities;
@@ -11,3 +12,4 @@
 
 @import "./ui.css";
 @import "./base.css";
+@import "./page.css";

@@ -7,7 +7,7 @@
 default:
     @just --list
 
-# The single binary, bin/server: it carries the migrations
+# The single binary, bin/server: it carries the migrations and the pages' stylesheet and scripts
 build:
     CGO_ENABLED=0 go build -o bin/server ./cmd/server
 

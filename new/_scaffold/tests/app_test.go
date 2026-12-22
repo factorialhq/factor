@@ -108,7 +108,15 @@ func newApp(t *testing.T, configure func(*config.Config)) (http.Handler, *mail.F
 		configure(&cfg)
 	}
 	mailer := &mail.Fake{}
-	return app.Router(cfg, pool, mailer, newStore(t)), mailer
+	return newRouter(t, cfg, pool, mailer, newStore(t)), mailer
+}
+
+// newRouter is app.Router, its live pages stopped once the test ends, before its pool closes
+func newRouter(t *testing.T, cfg config.Config, pool *pgxpool.Pool, mailer mail.Mailer, store storage.Store) http.Handler {
+	t.Helper()
+	stopping := make(chan struct{})
+	t.Cleanup(func() { close(stopping) })
+	return app.Router(cfg, pool, mailer, store, stopping)
 }
 
 // newStore is file storage on local disk, in a directory of the test's
@@ -190,7 +198,7 @@ func TestHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	down := newBrowser(t, app.Router(cfg, pool, &mail.Fake{}, newStore(t)))
+	down := newBrowser(t, newRouter(t, cfg, pool, &mail.Fake{}, newStore(t)))
 	expect(t, down.do(http.MethodGet, app.R_HEALTH, nil), http.StatusServiceUnavailable, "", "database unavailable")
 }
 

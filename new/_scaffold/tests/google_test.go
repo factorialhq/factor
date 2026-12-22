@@ -111,7 +111,7 @@ func newGoogleApp(t *testing.T, issuer string) (http.Handler, *pgxpool.Pool, *pg
 	t.Helper()
 	cfg, pool := newDatabase(t)
 	cfg.GoogleClientId, cfg.GoogleClientSecret, cfg.GoogleIssuer = GOOGLE_CLIENT_ID, "secret", issuer
-	return app.Router(cfg, pool, &mail.Fake{}, newStore(t)), pool, ownerConn(t, cfg)
+	return newRouter(t, cfg, pool, &mail.Fake{}, newStore(t)), pool, ownerConn(t, cfg)
 }
 
 // googleSignIn signs b in through idp as email, from path (R_GOOGLE_LOGIN, with next or not), and returns the callback's answer

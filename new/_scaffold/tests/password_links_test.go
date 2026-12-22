@@ -83,8 +83,9 @@ func TestActivationLink(t *testing.T) {
 
 	page := b.do(http.MethodGet, app.R_PASSWORD_LINK, nil)
 	expect(t, page, http.StatusOK, "", `name="credential"`)
-	if csp := page.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
-		t.Fatalf("want the link's page locked down, got CSP %q", csp)
+	// locked down, but the layout's own scripts load
+	if csp := page.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "script-src 'self'") {
+		t.Fatalf("want the link's page locked down, its own scripts allowed, got CSP %q", csp)
 	}
 	expect(t, b.do(http.MethodPost, app.R_PASSWORD_LINK, url.Values{"credential": {credential}, "email": {"grace@example.com"}, "password": {"short"}}),
 		http.StatusUnprocessableEntity, "", credential)

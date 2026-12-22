@@ -45,7 +45,11 @@ func main() {
 	purger := app.StartPurge(pool)
 	defer func() { <-purger.Stop().Done() }()
 
-	httpServer := &http.Server{Addr: ":" + cfg.Port, Handler: app.Router(cfg, pool, mail.New(cfg.Mail), store), ReadHeaderTimeout: server.READ_HEADER_TIMEOUT}
+	// closed as shutdown starts: live pages' streams end, so it doesn't wait out SHUTDOWN_GRACE, and reconnect to the next
+	// process
+	stopping := make(chan struct{})
+	httpServer := &http.Server{Addr: ":" + cfg.Port, Handler: app.Router(cfg, pool, mail.New(cfg.Mail), store, stopping), ReadHeaderTimeout: server.READ_HEADER_TIMEOUT}
+	httpServer.RegisterOnShutdown(func() { close(stopping) })
 	log.Printf("Listening on port %s", cfg.Port)
 	if err := server.ServeUntilSignalled(httpServer, SHUTDOWN_GRACE); err != nil {
 		log.Fatal(err)

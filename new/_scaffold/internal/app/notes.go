@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/factorialhq/factor/errs"
+	"github.com/factorialhq/factor/live"
 	"github.com/factorialhq/factor/web"
 	"scaffold/internal/model"
 
@@ -24,7 +25,7 @@ Notes, the example org-owned resource (schema/app/notes.sql): a title and a body
 editing and deleting need NotesWrite, and a role that writes should also hold NotesRead, as a saved form goes back to
 the list. Its queries name no org: row level security keeps them to the session's, so a note of another org is as
 missing as one that never was (404). The pages are plain forms, each posting to its own URL, and answering a valid
-post with a redirect to the list.
+post with a redirect to the list, which is live: a change made anywhere shows in every open list (notes_live.go).
 */
 
 const (
@@ -167,13 +168,19 @@ func noteId(r *http.Request) (uuid.UUID, error) {
 	return id, nil
 }
 
-// notesPage lists the org's latest notes, each linking to its page when the user may edit it
+// notesPage lists the org's latest notes, each linking to its page when the user may edit it, kept live (notes_live.go)
 func notesPage(req web.RequestContext[Session]) web.ReadHandlerOutput {
 	notes, err := NotesList(req.Session, NOTES_SHOWN)
 	errs.AssertErrInternal(err, "reading notes")
+	// after the read, so a frame read before it is skipped (live.RenderedHeader)
+	rendered := time.Now()
 	canWrite, err := req.Session.Can(NotesWrite)
 	errs.AssertErrInternal(err, "checking a permission")
-	return renderRead(page("Notes", H1(Text("Notes")), notesList(notes, canWrite)))
+	return renderRead(signedInPage("Notes", R_NOTES,
+		H1(Text("Notes")),
+		live.Connect(notesLiveURL(notesTopic{OrgId: req.Session.OrgId, CanWrite: canWrite}), rendered),
+		notesListPatch(notes, canWrite),
+	))
 }
 
 func notesList(notes []Note, canWrite bool) Node {
@@ -226,7 +233,7 @@ func noteFormPage(id uuid.UUID, note NoteCreate, problem string) Node {
 	if problem != "" {
 		message = P(Role("alert"), Text(problem))
 	}
-	return page(title,
+	return signedInPage(title, "",
 		H1(Text(title)),
 		message,
 		FormEl(Method("post"), Action(action),

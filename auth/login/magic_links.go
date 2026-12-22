@@ -28,8 +28,10 @@ const (
 	MAGIC_LINK_COOLDOWN = time.Minute
 	// MAGIC_LINK_FORM_MAX bounds a request's or a sign-in's form body
 	MAGIC_LINK_FORM_MAX = 4096
-	// magicLinkPageCSP lets the page's inline script read the link's fragment and post its form, nothing else
-	magicLinkPageCSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+	// magicLinkPageCSP lets the page's inline script read the link's fragment and post its form, and the page load the
+	// app's own stylesheets and scripts, nothing else
+	magicLinkPageCSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self'; form-action 'self'; " +
+		"frame-ancestors 'none'; base-uri 'none'"
 )
 
 // ErrMagicLinkBaseURL is a Send without an https BaseURL to put in the link

@@ -27,7 +27,7 @@ func newPasswordApp(t *testing.T) (http.Handler, *mail.Fake, *pgxpool.Pool, *pgx
 	t.Helper()
 	cfg, pool := newDatabase(t)
 	mailer := &mail.Fake{}
-	return app.Router(cfg, pool, mailer, newStore(t)), mailer, pool, ownerConn(t, cfg)
+	return newRouter(t, cfg, pool, mailer, newStore(t)), mailer, pool, ownerConn(t, cfg)
 }
 
 func ownerConn(t *testing.T, cfg config.Config) *pgx.Conn {

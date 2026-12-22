@@ -38,7 +38,10 @@ r.Post("/presence", srv.Lane().PresenceHandler())
 ```
 
 `User` implements `live.Viewer` (`LiveViewer() live.ViewerInfo`). A page connects with a Datastar `@post` with
-`retry:'always'`, sending `live.RenderedHeader` (when it read what it shows) and, for presence, `live.TabHeader`.
+`live.ConnectOptions(rendered)`: `retry:'always'` and `retryMaxCount: Infinity` (Datastar's default gives up after 10
+network errors in a row), sending `live.RenderedHeader` (when it read what it shows) and, for presence,
+`live.TabHeader`. `live.Connect(url, rendered)` renders that connection: put it on the page outside what the frames
+patch.
 
 To push a change between ticks, publish once it has committed:
 

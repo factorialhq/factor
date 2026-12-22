@@ -29,7 +29,8 @@ type PageProps struct {
 
 /*
 Page is a whole document for an app with no Tailwind build of its own: the head links Bundle's ui.css, HeadAssets and
-Bundle's datastar.js, the body is a navigation bar and a main area holding children. Call MountAssets to serve its files.
+Bundle's datastar.js, the body is a navigation bar and a main area holding children. Forms, links and lists there
+need no classes: page.css styles the elements that have none. Call MountAssets to serve its files.
 */
 func Page(props PageProps, children ...Node) Node {
 	return Doctype(HTML(Lang("en"),
@@ -44,7 +45,7 @@ func Page(props PageProps, children ...Node) Node {
 		),
 		Body(Class("min-h-screen bg-bg text-fg"),
 			If(len(props.Links) > 0 || props.SignOut != nil, pageNav(props.Links, props.SignOut)),
-			Main(Class("px-4 py-6"), Group(children)),
+			Main(Class("ui-page px-4 py-6"), Group(children)),
 		),
 	))
 }

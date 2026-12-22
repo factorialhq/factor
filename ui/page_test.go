@@ -72,7 +72,7 @@ func TestBundleCSSHasTheKitsClasses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, class := range []string{".bg-surface", ".text-muted", ".border-border", ".collection-list-row", ".presence-ring", ".presence-label", ".ml-auto", ".font-semibold", `.hover\:text-fg`, "font-size:13px"} {
+	for _, class := range []string{".bg-surface", ".text-muted", ".border-border", ".collection-list-row", ".presence-ring", ".presence-label", ".ml-auto", ".ui-page", ".font-semibold", `.hover\:text-fg`, "font-size:13px"} {
 		if !bytes.Contains(css, []byte(class)) {
 			t.Errorf("uibundle/ui.css has no %s", class)
 		}

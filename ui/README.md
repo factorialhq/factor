@@ -36,7 +36,8 @@ ui.Page(ui.PageProps{
 
 The prebuilt stylesheet has Tailwind's preflight, the base element styles the kit's sizes assume (`base.css`: a 13px
 root, its font, headings) and the utilities this package, `collection` and `Page` render, no others: an app writing
-classes of its own needs its own Tailwind build, as below. After changing a class here, rebuild it with
+classes of its own needs its own Tailwind build, as below. Without one, write bare elements: in `Page`'s main area, forms,
+links and lists with no class get default styles (`page.css`). After changing a class here, rebuild it with
 `just build-ui-css` in Factorial's repo (`TestBundleCSSIsCurrent` fails while it's stale). `uibundle/datastar.js` is
 the free build of Datastar, MIT licensed (`uibundle/datastar-LICENSE.txt`): `bundles/datastar.js` at its release's tag in
 `starfederation/datastar`. Datastar Pro's attributes and actions (`data-persist` and others) aren't in it.

@@ -208,17 +208,9 @@ func home(req web.RequestContext[Session]) web.ReadHandlerOutput {
 		errs.AssertErrInternal(req.Session.tx.QueryRow(req.Ctx, "select name from orgs").Scan(&name), "reading the org")
 		org = P(Text("In "+name+" "), A(Href(R_NOTES), Text("Notes")))
 	}
-	var b strings.Builder
-	errs.AssertErrInternalNoMsg(page("Home",
+	return renderRead(signedInPage("Home", R_HOME,
+		H1(Text("Home")),
 		P(Text("Signed in as "+req.Session.User.Email)),
 		org,
-		FormEl(Method("post"), Action(R_LOGOUT), Button(Type("submit"), Text("Sign out"))),
-	).Render(&b))
-	return web.ReadHandlerOutput{HTML: b.String()}
-}
-
-func page(title string, body ...Node) Node {
-	return Doctype(HTML(Lang("en"),
-		Head(Meta(Charset("utf-8")), Meta(Name("viewport"), Content("width=device-width,initial-scale=1")), TitleEl(Text(title))),
-		Body(Main(body...))))
+	))
 }
