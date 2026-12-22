@@ -5,8 +5,9 @@ security). Routes: /health, sign-in by magic link (login.go, and a local dev sig
 sign-in by password (password_login.go), password links that activate accounts and reset passwords (password_links.go),
 signing up and in with Google when configured (google_login.go), the signed-in home page, the org's notes (notes.go:
 listing, adding, editing and deleting them, the list live in every open page (notes_live.go), and their API for
-programs signing in with an API key: api.go), and uploading and downloading the org's files (files.go). Expired login
-sessions, magic links and password links are purged in the background (purge.go).
+programs signing in with an API key: api.go), making and revoking those keys (api_keys.go), and uploading and
+downloading the org's files (files.go). Expired login sessions, magic links and password links are purged in the
+background (purge.go).
 */
 package app
 
@@ -154,6 +155,7 @@ func Router(cfg config.Config, pool *pgxpool.Pool, mailer mail.Mailer, store sto
 		a.mountNotes(r)
 		a.mountNotesLive(r, liveServer)
 		a.mountFiles(r)
+		a.mountApiKeys(r)
 	})
 	a.mountLogin(r)
 	a.mountApi(r)

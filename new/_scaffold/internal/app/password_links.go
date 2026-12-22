@@ -218,6 +218,8 @@ func passwordLinkEmail(active bool, link string) mail.Message {
 	return mail.Message{
 		Subject: "Set a new password",
 		Text: "Open this link to set a new password; doing so signs out your other devices. " + works +
+			"\nYour API keys keep working. If someone else may have been in your account, revoke the ones you don't recognize on " +
+			"the API keys page.\n" +
 			"\nIf you didn't ask for it, ignore this email: your password stays as it is.\n",
 	}
 }
@@ -225,8 +227,9 @@ func passwordLinkEmail(active bool, link string) mail.Message {
 /*
 consumePasswordLink uses up the link id with token, sent to email, and sets its user's password to passwordHash: it
 deletes the user's other links too, sign-in ones included, clears their failed sign-ins, ends every login session they
-have and activates them. It returns the user, or errPasswordLinkInvalid. It locks the user before their password, as
-passwordLogin does, so a sign-in with the old password either finds it replaced or has its session ended here.
+have and activates them. Their API keys stay, as programs depend on them: the email and the page say to review them. It
+returns the user, or errPasswordLinkInvalid. It locks the user before their password, as passwordLogin does, so a
+sign-in with the old password either finds it replaced or has its session ended here.
 */
 func consumePasswordLink(s Session, id uuid.UUID, token string, email string, passwordHash string) (auth.User, error) {
 	var userId uuid.UUID
@@ -344,7 +347,8 @@ func (a *App) renderPasswordLinkPage(w http.ResponseWriter, status int, credenti
 	w.WriteHeader(status)
 	errs.Check(page("Set your password",
 		H1(Text("Set your password")),
-		P(Text("Choose a password: the one you signed up with, or a new one. Setting it signs out your other devices.")),
+		P(Text("Choose a password: the one you signed up with, or a new one. Setting it signs out your other devices. "+
+			"API keys keep working: if someone else may have been in your account, revoke the ones you don't recognize on the API keys page.")),
 		message,
 		FormEl(Method("post"), Action(R_PASSWORD_LINK),
 			Label(For("email"), Text("Email the link went to")),

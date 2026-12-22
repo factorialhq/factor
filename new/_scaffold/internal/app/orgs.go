@@ -178,6 +178,15 @@ func (s Session) Can(permission Permission) (bool, error) {
 	return can, err
 }
 
+// IsOwner is whether the session's user owns its org: whether their membership there has its OWNER_ROLE, while active
+func (s Session) IsOwner() (bool, error) {
+	var owner bool
+	err := s.tx.QueryRow(s.ctx, `select exists(select 1 from memberships m
+		join roles r on r.id = m.role_id and r.org_id = m.org_id and r.active
+		where m.org_id = current_org_id() and m.user_id = $1 and r.name = $2)`, s.User.Id, OWNER_ROLE).Scan(&owner)
+	return owner, err
+}
+
 // EnsurePermissions adds the session's org a permissions row for each of PERMISSIONS that has none, for its roles to
 // hold. pkg/auth's PermissionsEnsure can't: names repeat across orgs, so its on conflict (name) matches no constraint.
 // Sign-up calls it, for a new org: SyncOwnerPermissions gives the others a permission added to PERMISSIONS later.

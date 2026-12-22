@@ -29,6 +29,10 @@ const (
 	ApiKeyTypeOrg  = "ORG"
 )
 
+// ApiKeyUseInterval is how stale api_keys.last_used_at gets before a sign-in writes it again, so a busy key doesn't
+// write its row on every request
+const ApiKeyUseInterval = time.Minute
+
 // Role is a roles row. Nothing here gives the admin role its meaning: the app keeps it from being renamed or losing
 // permissions.
 type Role struct {
@@ -77,6 +81,9 @@ type ApiKey struct {
 	CreatedAt   time.Time           `db:"created_at"`
 	ExpiresAt   time.Time           `db:"expires_at"`
 	RevokedAt   null.Val[time.Time] `db:"revoked_at"`
+	// Only UserApiKeySignIn records it: null is never used, or not tracked, as for every ORG key and for USER keys the
+	// app signs in with UserApiKeyByToken
+	LastUsedAt null.Val[time.Time] `db:"last_used_at"`
 }
 
 // UserApiKey is a user's API key: its user_api_keys row with its api_keys row
@@ -88,6 +95,16 @@ type UserApiKey struct {
 	CreatedAt   time.Time           `db:"created_at"`
 	ExpiresAt   time.Time           `db:"expires_at"`
 	RevokedAt   null.Val[time.Time] `db:"revoked_at"`
+	// null is never used, or not tracked: the app signs in with UserApiKeyByToken, not UserApiKeySignIn
+	LastUsedAt null.Val[time.Time] `db:"last_used_at"`
+}
+
+// UserApiKeysQuery is a page of user keys: the Limit newest ones, of UserId's alone unless it's zero, made before the
+// key with api_keys id Before unless it's zero
+type UserApiKeysQuery struct {
+	UserId uuid.UUID
+	Before uuid.UUID
+	Limit  int
 }
 
 // OrgApiKeyCreate is an ORG key to add under Token (see NewApiKeyToken). A zero Id is generated.
@@ -130,10 +147,15 @@ type AccessStore interface {
 	UserApiKeysGet(session psql.Session, ids []uuid.UUID) ([]UserApiKey, error)
 	// UserApiKeysList is every user key, revoked and expired ones too, newest first
 	UserApiKeysList(session psql.Session) ([]UserApiKey, error)
+	// UserApiKeysPage is q's user keys, revoked and expired ones too, newest first
+	UserApiKeysPage(session psql.Session, q UserApiKeysQuery) ([]UserApiKey, error)
 	// ApiKeysRevoke revokes the keys of ids, api_keys ids, not revoked yet and returns how many
 	ApiKeysRevoke(session psql.Session, ids []uuid.UUID) (int64, error)
 	// UserApiKeyByToken is the active user a valid USER key token logs in, or ErrApiKeyNotFound
 	UserApiKeyByToken(session psql.Session, token string) (UserApiKeyHolder, error)
+	// UserApiKeySignIn is UserApiKeyByToken for a request signing in: it also records when the key was last used, at
+	// most once per ApiKeyUseInterval, so the caller's transaction must commit
+	UserApiKeySignIn(session psql.Session, token string) (UserApiKeyHolder, error)
 
 	// RolesAll is every role, active or not
 	RolesAll(session psql.Session) ([]Role, error)

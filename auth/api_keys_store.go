@@ -28,7 +28,7 @@ func ApiKeyHash(token string) []byte {
 	return h[:]
 }
 
-var apiKeyColumnNames = []string{"id", "key_type", "description", "created_at", "expires_at", "revoked_at"}
+var apiKeyColumnNames = []string{"id", "key_type", "description", "created_at", "expires_at", "revoked_at", "last_used_at"}
 
 // ApiKeyColumns selects an ApiKey's columns from api_keys alias, for an app query that joins the keys its own table
 // owns, to scan into a struct that embeds ApiKey
@@ -71,6 +71,7 @@ func userApiKeysFrom() psql.JoinClause {
 		psql.QI("a", "created_at"),
 		psql.QI("a", "expires_at"),
 		psql.QI("a", "revoked_at"),
+		psql.QI("a", "last_used_at"),
 	).From(psql.Raw("user_api_keys")).As("ua").
 		Join(psql.Raw("api_keys")).As("a").On(psql.QI("a", "id").EQ(psql.QI("ua", "api_key_id")))
 }
@@ -180,6 +181,19 @@ func (PostgresAccess) UserApiKeysList(session psql.Session) ([]UserApiKey, error
 		OrderBy(psql.Order{Expr: psql.QI("a", "created_at"), Desc: true}, psql.Order{Expr: psql.QI("a", "id"), Desc: true}))
 }
 
+// UserApiKeysPage orders by api_keys id: UserApiKeysCreate makes them uuidv7s, which sort by when they were made
+func (PostgresAccess) UserApiKeysPage(session psql.Session, q UserApiKeysQuery) ([]UserApiKey, error) {
+	where := []psql.Expr{psql.Raw("true")}
+	if q.UserId != uuid.Nil {
+		where = append(where, psql.QI("ua", "user_id").EQ(psql.Arg(q.UserId)))
+	}
+	if q.Before != uuid.Nil {
+		where = append(where, psql.QI("a", "id").LT(psql.Arg(q.Before)))
+	}
+	return psql.Scan[UserApiKey](session, userApiKeysFrom().Where(where...).
+		OrderBy(psql.Order{Expr: psql.QI("a", "id"), Desc: true}).Limit(psql.Arg(q.Limit)))
+}
+
 func (PostgresAccess) ApiKeysRevoke(session psql.Session, ids []uuid.UUID) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
@@ -190,27 +204,65 @@ func (PostgresAccess) ApiKeysRevoke(session psql.Session, ids []uuid.UUID) (int6
 	))
 }
 
-func (PostgresAccess) UserApiKeyByToken(session psql.Session, token string) (UserApiKeyHolder, error) {
+// userApiKeyFound is a valid USER key found by its token
+type userApiKeyFound struct {
+	UserApiKeyHolder
+	ApiKeyId uuid.UUID `db:"api_key_id"`
+	UseStale bool      `db:"use_stale"` // apiKeyUseStale
+}
+
+// apiKeyUseStale is whether key alias's last use is due to be recorded again
+func apiKeyUseStale(alias string) psql.Expr {
+	return psql.Coalesce(
+		psql.QI(alias, "last_used_at").LT(psql.Raw(fmt.Sprintf("now() - interval '%d seconds'", int(ApiKeyUseInterval.Seconds())))),
+		psql.Raw("true"),
+	)
+}
+
+func findUserApiKey(session psql.Session, token string) (userApiKeyFound, error) {
 	if token == "" {
-		return UserApiKeyHolder{}, ErrApiKeyNotFound
+		return userApiKeyFound{}, ErrApiKeyNotFound
 	}
-	holders, err := psql.Scan[UserApiKeyHolder](session, psql.Select(
+	found, err := psql.Scan[userApiKeyFound](session, psql.Select(
 		psql.QI("u", "id").As("user_id"),
 		psql.QI("u", "time_zone"),
 		psql.QI("ua", "id").As("user_api_key_id"),
+		psql.QI("ua", "api_key_id"),
+		psql.Wrap(apiKeyUseStale("a")).As("use_stale"),
 	).From(psql.Raw("api_keys")).As("a").
 		Join(psql.Raw("user_api_keys")).As("ua").On(psql.QI("ua", "api_key_id").EQ(psql.QI("a", "id"))).
 		Join(psql.Raw("users")).As("u").On(psql.QI("u", "id").EQ(psql.QI("ua", "user_id"))).
 		Where(append(ApiKeyMatches("a", token, ApiKeyTypeUser), psql.QI("u", "active"))...))
 	if err != nil {
-		return UserApiKeyHolder{}, err
+		return userApiKeyFound{}, err
 	}
-	if len(holders) == 0 {
-		return UserApiKeyHolder{}, ErrApiKeyNotFound
+	if len(found) == 0 {
+		return userApiKeyFound{}, ErrApiKeyNotFound
 	}
 	// an app that scopes key_hash's uniqueness can hold one token twice: neither key is the one meant
-	if len(holders) > 1 {
-		return UserApiKeyHolder{}, fmt.Errorf("auth: %d API keys share one token", len(holders))
+	if len(found) > 1 {
+		return userApiKeyFound{}, fmt.Errorf("auth: %d API keys share one token", len(found))
 	}
-	return holders[0], nil
+	return found[0], nil
+}
+
+func (PostgresAccess) UserApiKeyByToken(session psql.Session, token string) (UserApiKeyHolder, error) {
+	found, err := findUserApiKey(session, token)
+	return found.UserApiKeyHolder, err
+}
+
+func (PostgresAccess) UserApiKeySignIn(session psql.Session, token string) (UserApiKeyHolder, error) {
+	found, err := findUserApiKey(session, token)
+	if err != nil || !found.UseStale {
+		return found.UserApiKeyHolder, err
+	}
+	// checked again, as a concurrent request may have recorded it since
+	_, err = psql.Exec(session, psql.Update("api_keys a", psql.Set("last_used_at", psql.Raw("now()"))).Where(
+		psql.QI("a", "id").EQ(psql.Arg(found.ApiKeyId)),
+		apiKeyUseStale("a"),
+	))
+	if err != nil {
+		return UserApiKeyHolder{}, err
+	}
+	return found.UserApiKeyHolder, nil
 }

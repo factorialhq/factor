@@ -188,6 +188,77 @@ func TestUserApiKeys(t *testing.T) {
 	}
 }
 
+// a page of keys is the newest, a user's or everyone's, and goes on before the last one seen
+func TestUserApiKeysPage(t *testing.T) {
+	s := accessSession(t)
+	store := PostgresAccess{}
+	alice, bob := addUser(t, s, "alice@example.com"), addUser(t, s, "bob@example.com")
+	var creates []UserApiKeyCreate
+	for _, user := range []uuid.UUID{alice, bob, alice} {
+		creates = append(creates, UserApiKeyCreate{UserId: user, Token: noErr(NewApiKeyToken("usr_"))(t), Description: "key"})
+	}
+	keys := noErr(store.UserApiKeysCreate(s, creates))(t)
+	for name, c := range map[string]struct {
+		q    UserApiKeysQuery
+		want []uuid.UUID
+	}{
+		"everyone's":   {UserApiKeysQuery{Limit: 5}, []uuid.UUID{keys[2].Id, keys[1].Id, keys[0].Id}},
+		"alice's":      {UserApiKeysQuery{UserId: alice, Limit: 5}, []uuid.UUID{keys[2].Id, keys[0].Id}},
+		"the newest":   {UserApiKeysQuery{Limit: 1}, []uuid.UUID{keys[2].Id}},
+		"the next":     {UserApiKeysQuery{Limit: 1, Before: keys[2].ApiKeyId}, []uuid.UUID{keys[1].Id}},
+		"alice's next": {UserApiKeysQuery{UserId: alice, Limit: 1, Before: keys[2].ApiKeyId}, []uuid.UUID{keys[0].Id}},
+	} {
+		var got []uuid.UUID
+		for _, key := range noErr(store.UserApiKeysPage(s, c.q))(t) {
+			got = append(got, key.Id)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Fatalf("%s: got %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// signing in records when the key was used, not again until that's ApiKeyUseInterval old, and only that key's
+func TestUserApiKeySignIn(t *testing.T) {
+	s := accessSession(t)
+	store := PostgresAccess{}
+	alice := addUser(t, s, "alice@example.com")
+	tokens := []string{noErr(NewApiKeyToken("usr_"))(t), noErr(NewApiKeyToken("usr_"))(t)}
+	keys := noErr(store.UserApiKeysCreate(s, []UserApiKeyCreate{
+		{UserId: alice, Token: tokens[0], Description: "used"},
+		{UserId: alice, Token: tokens[1], Description: "unused"},
+	}))(t)
+	// age is how many seconds ago key i was used, -1 for never
+	age := func(i int) int {
+		t.Helper()
+		var seconds int
+		if err := s.tx.QueryRow(s.ctx, "select coalesce(extract(epoch from now() - last_used_at)::int, -1) from api_keys where id = $1",
+			keys[i].ApiKeyId).Scan(&seconds); err != nil {
+			t.Fatal(err)
+		}
+		return seconds
+	}
+	noErr(store.UserApiKeyByToken(s, tokens[0]))(t)
+	if age(0) != -1 {
+		t.Fatal("looking a key up counted as using it")
+	}
+	holder := noErr(store.UserApiKeySignIn(s, tokens[0]))(t)
+	if holder.UserId != alice || holder.UserApiKeyId != keys[0].Id || age(0) != 0 || age(1) != -1 {
+		t.Fatalf("holder %+v, used %d and %d seconds ago", holder, age(0), age(1))
+	}
+	for _, c := range []struct{ before, after int }{{30, 30}, {90, 0}} {
+		s.exec(t, "update api_keys set last_used_at = now() - make_interval(secs => $2) where id = $1", keys[0].ApiKeyId, c.before)
+		noErr(store.UserApiKeySignIn(s, tokens[0]))(t)
+		if got := age(0); got != c.after {
+			t.Fatalf("used %d seconds ago, then signed in: want %d, got %d", c.before, c.after, got)
+		}
+	}
+	noErr(store.ApiKeysRevoke(s, []uuid.UUID{keys[1].ApiKeyId}))(t)
+	if _, err := store.UserApiKeySignIn(s, tokens[1]); !errors.Is(err, ErrApiKeyNotFound) || age(1) != -1 {
+		t.Fatalf("revoked key: %v, used %d seconds ago", err, age(1))
+	}
+}
+
 func TestRoles(t *testing.T) {
 	s := accessSession(t)
 	store := PostgresAccess{}

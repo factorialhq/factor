@@ -5,6 +5,9 @@ create table api_keys(
     created_at timestamptz not null default now(),
     expires_at timestamptz not null default now() + interval '3 months',
     revoked_at timestamptz,
+    -- when a request last signed in with it, to within a minute. Only UserApiKeySignIn records it, so null is never
+    -- used or not tracked: an ORG key, or a USER key the app signs in with UserApiKeyByToken.
+    last_used_at timestamptz,
     description text not null,
     -- USER keys belong to a user (user_api_keys below); ORG keys to the app's own table, which references
     -- api_keys(id, key_type) the same way

@@ -122,7 +122,8 @@ stdin. An array body's flags fill its one element. The answer prints as indented
 
 It reads its API key and the app's domain from ~/.scaffoldctl, as SCAFFOLDCTL_API_KEY and SCAFFOLDCTL_DOMAIN
 KEY=VALUE lines, overridden by environment variables of the same names, or another file with -config. A domain is a
-host with an optional port, https unless it's localhost or a loopback address.`,
+host with an optional port, https unless it's localhost or a loopback address. Make a key on the app's API keys page,
+/api-keys.`,
 	},
 	Regenerate: "go run ./cmd/routegen",
 }

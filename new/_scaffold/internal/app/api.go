@@ -43,10 +43,10 @@ const (
 )
 
 // NewApiKey adds the session's user a key in its org, described by description, and returns its token: shown once, as
-// only its hash is stored. The user must be a member there.
+// only its hash is stored. The user must be a member there: without an org it's an errs.ValidationError.
 func NewApiKey(s Session, description string) (string, error) {
 	if s.User.Id == uuid.Nil || s.OrgId == uuid.Nil {
-		return "", errors.New("an API key needs a user and an org")
+		return "", errs.NewValidationError("You need to be in an org to make an API key.")
 	}
 	token, err := auth.NewApiKeyToken(API_KEY_PREFIX + s.OrgId.String() + "_")
 	if err != nil {
@@ -76,7 +76,7 @@ func (a *App) resolveApiKey(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		scope, err := Tx(WithScope(r.Context(), OrgScope{OrgId: org}), a.Pool, false, func(s Session) (OrgScope, error) {
+		scope, err := Tx(WithScope(r.Context(), OrgScope{OrgId: org}), a.Pool, true, func(s Session) (OrgScope, error) {
 			return apiKeyScope(s, token)
 		})
 		if err != nil {
@@ -89,9 +89,9 @@ func (a *App) resolveApiKey(next http.Handler) http.Handler {
 }
 
 // apiKeyScope is the scope token signs in as, in s's org: the zero OrgScope when it's no valid key there, or its user is
-// inactive
+// inactive. It records the key's use, so s's transaction must commit.
 func apiKeyScope(s Session, token string) (OrgScope, error) {
-	holder, err := auth.PostgresAccess{}.UserApiKeyByToken(s, token)
+	holder, err := auth.PostgresAccess{}.UserApiKeySignIn(s, token)
 	if errors.Is(err, auth.ErrApiKeyNotFound) {
 		return OrgScope{}, nil
 	}

@@ -13,7 +13,7 @@ import (
 
 /*
 Every page is pkg/ui's layout (ui.Page): its stylesheet and Datastar's script, which the router serves from the
-binary (ui.MountAssets), and for a signed-in user a navigation bar, Home, Notes and Sign out. Sign-in's pages have no
+binary (ui.MountAssets), and for a signed-in user a navigation bar, Home, Notes, API keys and Sign out. Sign-in's pages have no
 bar: there is nowhere to go before signing in.
 */
 
@@ -22,10 +22,10 @@ func page(title string, body ...Node) Node {
 	return ui.Page(ui.PageProps{Title: title, HeaderPrefix: web.DefaultHeaderPrefix}, body...)
 }
 
-// signedInPage is a page of the signed-in app: the layout with its navigation, the link to current (R_HOME, R_NOTES)
+// signedInPage is a page of the signed-in app: the layout with its navigation, the link to current (R_HOME, R_NOTES, R_API_KEYS)
 // marked as the page's, none for ""
 func signedInPage(title string, current string, body ...Node) Node {
-	links := []ui.NavLink{{Label: "Home", Href: R_HOME}, {Label: "Notes", Href: R_NOTES}}
+	links := []ui.NavLink{{Label: "Home", Href: R_HOME}, {Label: "Notes", Href: R_NOTES}, {Label: "API keys", Href: R_API_KEYS}}
 	for i := range links {
 		links[i].Current = links[i].Href == current
 	}

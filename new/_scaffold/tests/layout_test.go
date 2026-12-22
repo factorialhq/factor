@@ -28,8 +28,8 @@ func expectNavLink(t *testing.T, w *httptest.ResponseRecorder, href string, labe
 	}
 }
 
-// every page is the ui package's layout, with its stylesheet and Datastar; a signed-in one has the bar, Home, Notes and
-// Sign out, and sign-in's pages none
+// every page is the ui package's layout, with its stylesheet and Datastar; a signed-in one has the bar, Home, Notes,
+// API keys and Sign out, and sign-in's pages none
 func TestLayout(t *testing.T) {
 	t.Parallel()
 	handler, pool := newOrgApp(t)
@@ -49,6 +49,7 @@ func TestLayout(t *testing.T) {
 	}{
 		{app.R_HOME, http.StatusOK, app.R_HOME},
 		{app.R_NOTES, http.StatusOK, app.R_NOTES},
+		{app.R_API_KEYS, http.StatusOK, app.R_API_KEYS},
 		{app.R_NOTE_NEW, http.StatusOK, ""},
 		{notePath(app.R_NOTE, id), http.StatusOK, ""},
 		// an error page too, signed in
@@ -60,6 +61,7 @@ func TestLayout(t *testing.T) {
 		}
 		expectNavLink(t, w, app.R_HOME, "Home", c.current == app.R_HOME)
 		expectNavLink(t, w, app.R_NOTES, "Notes", c.current == app.R_NOTES)
+		expectNavLink(t, w, app.R_API_KEYS, "API keys", c.current == app.R_API_KEYS)
 	}
 	// a write's page, the form again saying what's wrong
 	invalid := b.do(http.MethodPost, app.R_NOTE_NEW, noteValues("", "body"))
