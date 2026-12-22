@@ -4,12 +4,14 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/factorialhq/factor/ratelimit"
 	"github.com/factorialhq/factor/server"
 
 	"github.com/joho/godotenv"
@@ -40,6 +42,8 @@ type Config struct {
 	BootstrapUserEmail string
 	// SessionTimeout is how long a login session lasts
 	SessionTimeout time.Duration
+	// TrustedProxies are the proxies in front of the app, whose word for a client's address the sign-in limits take
+	TrustedProxies []netip.Prefix
 	// GoogleClientId and GoogleClientSecret are an OAuth client of Google's, whose authorized redirect URI is BaseUrl
 	// + /login/google/callback. Both set mounts sign-in and signup with Google; neither leaves it out
 	GoogleClientId     string
@@ -93,6 +97,11 @@ func FromEnv(getenv func(string) string) (Config, error) {
 			errs = append(errs, fmt.Errorf("SCAFFOLD_%s is required, see .env.example", name))
 		}
 	}
+	proxies, err := ratelimit.ParseProxies(get("TRUSTED_PROXIES"))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SCAFFOLD_TRUSTED_PROXIES: %w", err))
+	}
+	cfg.TrustedProxies = proxies
 	if cfg.Port == "" {
 		cfg.Port = "5290"
 	}

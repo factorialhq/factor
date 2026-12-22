@@ -348,13 +348,15 @@ func TestMagicLinkRequestsInParallel(t *testing.T) {
 	t.Parallel()
 	handler, mailer := newApp(t, nil)
 	var wg sync.WaitGroup
-	for range 20 {
+	for i := range 20 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			r := httptest.NewRequest(http.MethodPost, BASE_URL+app.R_LOGIN, strings.NewReader(url.Values{"email": {USER_EMAIL}}.Encode()))
 			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			r.Header.Set("Origin", BASE_URL)
+			// each a client of its own, as one is limited sooner (limits_test.go)
+			r.RemoteAddr = fmt.Sprintf("198.51.100.%d:50000", i)
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, r)
 			if w.Code != http.StatusSeeOther {

@@ -3,6 +3,8 @@ package config
 import (
 	"strings"
 	"testing"
+
+	"github.com/factorialhq/factor/ratelimit"
 )
 
 // BASE_URL must be an https origin, as magic links only go to one; local dev may use http
@@ -111,6 +113,21 @@ func TestFromEnvStorage(t *testing.T) {
 		if c.storage == STORAGE_S3 && (cfg.FileStorage.Bucket != "files" || cfg.FileStorage.Endpoint != "https://s3.example.com" ||
 			cfg.FileStorage.Region != "auto" || cfg.FileStorage.AccessKeyID != "key" || cfg.FileStorage.SecretAccessKey != "secret") {
 			t.Errorf("%s: unexpected bucket settings %+v", c.name, cfg.FileStorage)
+		}
+	}
+}
+
+// the proxies trusted by default are on private networks; a bad setting stops the start rather than trusting nothing
+func TestFromEnvTrustedProxies(t *testing.T) {
+	t.Parallel()
+	for setting, trusted := range map[string]int{"": len(ratelimit.PrivateNetworks), "none": 0, "203.0.113.0/24": 1, "nginx": -1} {
+		env := map[string]string{
+			"SCAFFOLD_DATABASE_URL": "postgresql://localhost/postgres", "SCAFFOLD_DATABASE": "scaffold",
+			"SCAFFOLD_BASE_URL": "https://app.example.com", "SCAFFOLD_TRUSTED_PROXIES": setting,
+		}
+		cfg, err := FromEnv(func(name string) string { return env[name] })
+		if (err == nil) != (trusted >= 0) || err == nil && len(cfg.TrustedProxies) != trusted {
+			t.Errorf("TRUSTED_PROXIES %q: want %d ranges, got %v %v", setting, trusted, cfg.TrustedProxies, err)
 		}
 	}
 }

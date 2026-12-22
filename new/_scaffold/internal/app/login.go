@@ -15,6 +15,7 @@ import (
 	"github.com/factorialhq/factor/errs"
 	"github.com/factorialhq/factor/mail"
 	"github.com/factorialhq/factor/pgtx"
+	"github.com/factorialhq/factor/ratelimit"
 	"github.com/factorialhq/factor/web"
 
 	"github.com/go-chi/chi/v5"
@@ -34,18 +35,32 @@ func (a *App) mountLogin(r chi.Router) {
 		Queue:    a.queueMagicLink,
 		Page:     magicLinkPage().Render,
 	}
+	limits := a.loginLimits()
 	r.Get(R_LOGIN, a.loginPage)
-	r.Post(R_LOGIN, links.Request)
+	r.With(limits.LinkRequest).Post(R_LOGIN, links.Request)
 	r.Get(login.MAGIC_LINK_PATH, links.PageHandler)
-	r.Post(login.MAGIC_LINK_PATH, links.Consume)
+	r.With(limits.OpenLink).Post(login.MAGIC_LINK_PATH, links.Consume)
 	// POST only: a cross-site link or prefetch must not end the session (SameSite=Lax sends the cookie on top-level GETs)
 	r.Post(R_LOGOUT, a.sessions.Logout)
 	if a.devLoginMounted() {
 		r.Post(R_DEV_LOGIN, a.devLogin)
 	}
-	a.mountPasswordLogin(r)
-	a.mountPasswordLinks(r)
-	a.mountGoogleLogin(r)
+	a.mountPasswordLogin(r, limits)
+	a.mountPasswordLinks(r, limits)
+	a.mountGoogleLogin(r, limits)
+}
+
+// loginLimits holds signing up, asking for links and signing in to pkg/auth's default rates per client and per email. One
+// for the router, as it keeps the counts.
+func (a *App) loginLimits() login.Limits {
+	return login.Limits{
+		Limiter: ratelimit.New(),
+		Clients: ratelimit.Clients{Proxies: a.Cfg.TrustedProxies},
+		BaseURL: a.Cfg.BaseUrl,
+		Refuse: func(w http.ResponseWriter, r *http.Request, wait time.Duration) {
+			a.writeError(w, r, false, http.StatusTooManyRequests, "Too many attempts. Try again in "+durationText(wait)+".")
+		},
+	}
 }
 
 /*

@@ -52,10 +52,11 @@ const (
 	PASSWORD_FORM_MAX = 8 << 10
 
 	// PASSWORD_MAX_FAILURES wrong passwords in a row, each within PASSWORD_LOCKOUT of the last, pause an account's password
-	// sign-in until PASSWORD_LOCKOUT after the last. Known gap: the count is per account only, so anyone who knows an email
-	// can pause its password sign-in (magic link still works), and nothing limits one client guessing across many
-	// accounts; a per-client limit belongs with exposing this beyond a trusted network, as for signup.
-	PASSWORD_MAX_FAILURES = 10
+	// sign-in until PASSWORD_LOCKOUT after the last. This is for guesses from many clients at once: loginLimits stops one
+	// client well before, so knowing an email isn't enough to pause its password sign-in. Sign-in by link has limits of its own.
+	// Keep it above what login.DefaultSignInRates lets one client fail at one email in a day, twice its Max. At most 9,600
+	// guesses a day at one account, however many clients: little against PASSWORD_MIN_LENGTH characters.
+	PASSWORD_MAX_FAILURES = 100
 	PASSWORD_LOCKOUT      = 15 * time.Minute
 
 	// PASSWORD_PROVIDER names password sign-in in the failure log (login.Failure.Provider)
@@ -69,10 +70,9 @@ const (
 	REASON_THROTTLED    = "THROTTLED"
 )
 
-var MESSAGE_PASSWORD_FAILED = fmt.Sprintf("Wrong email or password. After %d wrong passwords in a row, password sign-in pauses for %d minutes.",
-	PASSWORD_MAX_FAILURES, int(PASSWORD_LOCKOUT.Minutes()))
-
 const (
+	MESSAGE_PASSWORD_FAILED = "Wrong email or password. Too many wrong passwords pause password sign-in for a while."
+
 	MESSAGE_INACTIVE    = "This account isn't active yet, so it can't sign in. Open the activation link we emailed you."
 	MESSAGE_SIGNED_UP   = "Your account is created. To activate it, open the link we emailed you: it asks for your password once more, then signs you in."
 	MESSAGE_EMAIL_TAKEN = "An account with that email already exists. Sign in instead."
@@ -83,11 +83,11 @@ const (
 var ErrEmailTaken = errors.New("an account with that email already exists")
 
 // mountPasswordLogin mounts signing up, and signing in with a password
-func (a *App) mountPasswordLogin(r chi.Router) {
+func (a *App) mountPasswordLogin(r chi.Router, limits login.Limits) {
 	r.Get(R_SIGNUP, a.signupPage)
-	r.Post(R_SIGNUP, a.signup)
+	r.With(limits.SignUp).Post(R_SIGNUP, a.signup)
 	r.Get(R_PASSWORD_LOGIN, a.passwordLoginPage)
-	r.Post(R_PASSWORD_LOGIN, a.passwordLogin)
+	r.With(limits.SignIn).Post(R_PASSWORD_LOGIN, a.passwordLogin)
 }
 
 // passwordSessions are the app's Sessions with failed password sign-ins going back to R_PASSWORD_LOGIN
@@ -145,10 +145,8 @@ func passwordProblem(password string) string {
 signup adds an inactive account for the form's email and password (Signup), mails it a password link to activate it once
 that commits (requestPasswordLink), then sends the browser to sign in, on to where it was headed. A link that fails to go
 out is only logged: the account is there, and the resend activation form sends another. It answers a taken email with
-MESSAGE_EMAIL_TAKEN, so it tells anyone whether an email has an account. Known gap: nothing throttles signing up, per
-client or overall, beyond argon2Slots bounding the hashing and the link cooldown bounding mail per address; whoever
-exposes this beyond a trusted network must rate limit it, or anyone can have it mail any number of addresses, using up
-the mail provider's quota and the sending domain's reputation.
+MESSAGE_EMAIL_TAKEN, so it tells anyone whether an email has an account. loginLimits bounds how many each client makes,
+and so how many addresses it can have the app mail; nothing bounds signups overall.
 */
 func (a *App) signup(w http.ResponseWriter, r *http.Request) {
 	if !a.passwordForm(w, r) {

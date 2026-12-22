@@ -66,8 +66,11 @@ Sign-in and password links share a cooldown (claimLinkRequest), so asking again 
 var MESSAGE_LINK_REQUESTED = "If that email has an account a link can go to, it's on its way. It works once, within " +
 	durationText(PASSWORD_LINK_LIFETIME) + ". No email? Ask again after " + durationText(login.MAGIC_LINK_COOLDOWN) + "."
 
-// durationText is d in words for messages, e.g. "an hour" or "10 minutes", rounded to the minute
+// durationText is d in words for messages, e.g. "an hour" or "10 minutes", rounded to the minute, or to the hour from two
 func durationText(d time.Duration) string {
+	if d >= 2*time.Hour {
+		d = d.Round(time.Hour)
+	}
 	switch {
 	case d == time.Hour:
 		return "an hour"
@@ -94,13 +97,13 @@ const passwordLinkAllowed = `(u.active or u.last_login_at is null
 var errPasswordLinkInvalid = errors.New("password link can't set a password")
 
 // mountPasswordLinks mounts asking for a password link, and the page one opens
-func (a *App) mountPasswordLinks(r chi.Router) {
+func (a *App) mountPasswordLinks(r chi.Router, limits login.Limits) {
 	r.Get(R_FORGOT_PASSWORD, a.forgotPasswordPage)
-	r.Post(R_FORGOT_PASSWORD, a.passwordLinkRequest(R_FORGOT_PASSWORD, false))
+	r.With(limits.LinkRequest).Post(R_FORGOT_PASSWORD, a.passwordLinkRequest(R_FORGOT_PASSWORD, false))
 	r.Get(R_RESEND_ACTIVATION, a.resendActivationPage)
-	r.Post(R_RESEND_ACTIVATION, a.passwordLinkRequest(R_RESEND_ACTIVATION, true))
+	r.With(limits.LinkRequest).Post(R_RESEND_ACTIVATION, a.passwordLinkRequest(R_RESEND_ACTIVATION, true))
 	r.Get(R_PASSWORD_LINK, a.passwordLinkPage)
-	r.Post(R_PASSWORD_LINK, a.setPasswordWithLink)
+	r.With(limits.OpenLink).Post(R_PASSWORD_LINK, a.setPasswordWithLink)
 }
 
 /*

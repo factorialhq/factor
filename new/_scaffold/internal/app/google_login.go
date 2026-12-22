@@ -137,13 +137,13 @@ type googleTry struct {
 }
 
 // mountGoogleLogin mounts sign-in and signup with Google, when it's configured
-func (a *App) mountGoogleLogin(r chi.Router) {
+func (a *App) mountGoogleLogin(r chi.Router, limits login.Limits) {
 	if !a.Cfg.GoogleConfigured() {
 		return
 	}
 	g := &googleLogin{app: a}
-	r.Get(R_GOOGLE_LOGIN, g.handle((*login.OIDC).Start))
-	r.Get(R_GOOGLE_CALLBACK, g.handle((*login.OIDC).Callback))
+	r.With(limits.Provider).Get(R_GOOGLE_LOGIN, g.handle((*login.OIDC).Start))
+	r.With(limits.Provider).Get(R_GOOGLE_CALLBACK, g.handle((*login.OIDC).Callback))
 }
 
 // handle runs step of the flow, or answers 503 while Google's endpoints can't be found

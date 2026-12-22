@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -206,7 +207,11 @@ func TestPasswordLogin(t *testing.T) {
 	expect(t, b.do(http.MethodPost, app.R_LOGOUT, url.Values{}), http.StatusSeeOther, app.R_LOGIN, "")
 
 	// wrong passwords pause sign-in, the right one included, until PASSWORD_LOCKOUT after the last
-	for range app.PASSWORD_MAX_FAILURES {
+	const failures = "update password_credentials set last_failed_at = now(), failed_attempts = $1"
+	if _, err := owner.Exec(context.Background(), failures, app.PASSWORD_MAX_FAILURES-2); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
 		failed("lin@example.com", "not the password", wrong)
 	}
 	if n := count(t, owner, "select failed_attempts from password_credentials"); n != app.PASSWORD_MAX_FAILURES {
@@ -223,11 +228,17 @@ func TestPasswordLogin(t *testing.T) {
 
 	expect(t, b.do(http.MethodPost, app.R_LOGOUT, url.Values{}), http.StatusSeeOther, app.R_LOGIN, "")
 	// wrong passwords sent all at once count no more than PASSWORD_MAX_FAILURES: each claims its try before hashing
-	statuses := make([]int, 2*app.PASSWORD_MAX_FAILURES)
+	if _, err := owner.Exec(context.Background(), failures, app.PASSWORD_MAX_FAILURES-10); err != nil {
+		t.Fatal(err)
+	}
+	statuses := make([]int, 20)
 	var wg sync.WaitGroup
 	for i := range statuses {
 		wg.Go(func() {
-			statuses[i] = passwordLogin(newBrowser(t, handler), app.R_PASSWORD_LOGIN, "lin@example.com", "not the password").Code
+			// each from a client of its own, as one is stopped sooner (limits_test.go)
+			guesser := newBrowser(t, handler)
+			guesser.remoteAddr = fmt.Sprintf("198.51.100.%d:50000", i)
+			statuses[i] = passwordLogin(guesser, app.R_PASSWORD_LOGIN, "lin@example.com", "not the password").Code
 		})
 	}
 	wg.Wait()
