@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"maragu.dev/gomponents"
@@ -82,8 +83,8 @@ var (
 /*
 PatchElements renders node into one datastar-patch-elements event, patched by id (Datastar's default morph).
 
-Newlines in the HTML would end the SSE data line, so each line of output gets its own "data: elements " prefix,
-which Datastar joins back together. That bloats output with many newlines a little, but stripping them is too risky
+Line breaks in the HTML would end the SSE data line, so each line of output gets its own "data: elements " prefix,
+which Datastar joins back together with newlines. A carriage return is a line break too (LineBreaks). That bloats output with many newlines a little, but stripping them is too risky
 when scripts or <pre> rely on them.
 */
 func PatchElements(node gomponents.Node) ([]byte, error) {
@@ -102,7 +103,7 @@ func PatchElements(node gomponents.Node) ([]byte, error) {
 
 /*
 PatchElementsHTML frames html into one datastar-patch-elements event patching the element selector finds, as mode
-says (outer, inner, append, prepend, before, after, replace, remove). selector and mode must not contain newlines.
+says (outer, inner, append, prepend, before, after, replace, remove). selector and mode must not contain line breaks.
 */
 func PatchElementsHTML(selector string, mode string, html string) []byte {
 	var b bytes.Buffer
@@ -116,11 +117,26 @@ func PatchElementsHTML(selector string, mode string, html string) []byte {
 	return b.Bytes()
 }
 
-// dataWriter prefixes every line written to it with field, so a multi-line value becomes one SSE data line each
+/*
+LineBreaks is s with every line break a newline: "\r\n" and a lone "\r" end a line in an event stream as "\n" does. A
+writer that splits a value into data lines at "\n" alone, as Datastar's Go SDK does, lets a "\r" in it end the event and
+start one of its own, whose expressions run in the reader's page. HTML escaping keeps "\r", so user text can hold it.
+*/
+func LineBreaks(s string) string {
+	if !strings.Contains(s, "\r") {
+		return s
+	}
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+}
+
+// dataWriter prefixes every line written to it with field, so a multi-line value becomes one SSE data line each. Lines
+// end at "\n", "\r\n" or "\r", see LineBreaks.
 type dataWriter struct {
 	buf       *bytes.Buffer
 	field     []byte
 	lineStart bool
+	// the last byte written was a "\r": a "\n" next, maybe in the next Write, is the same line break
+	afterCR bool
 }
 
 func newDataWriter(buf *bytes.Buffer, fieldPrefix []byte) *dataWriter {
@@ -134,7 +150,13 @@ func newDataWriter(buf *bytes.Buffer, fieldPrefix []byte) *dataWriter {
 func (w *dataWriter) Write(p []byte) (int, error) {
 	start := 0
 	for i, b := range p {
-		if b != '\n' {
+		afterCR := w.afterCR
+		w.afterCR = b == '\r'
+		if b == '\n' && afterCR {
+			start = i + 1
+			continue
+		}
+		if b != '\n' && b != '\r' {
 			continue
 		}
 		if err := w.writeLine(p[start:i]); err != nil {

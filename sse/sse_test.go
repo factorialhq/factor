@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,5 +96,40 @@ func TestPatchElementsHTMLNamesSelectorAndMode(t *testing.T) {
 		"data: elements <li>x</li>\n\n"
 	if string(frame) != want {
 		t.Fatalf("frame:\n%q\nwant:\n%q", frame, want)
+	}
+}
+
+// a carriage return ends a line in an event stream too, so one in user text must not end the data line, or the event
+func TestPatchElementsCarriageReturns(t *testing.T) {
+	const html = "a\rb\r\nc\r\revent: datastar-patch-signals\rdata: signals x\n\rd\r"
+	want := "event: datastar-patch-elements\n"
+	for _, line := range []string{"a", "b", "c", "", "event: datastar-patch-signals", "data: signals x", "", "d", ""} {
+		want += "data: elements " + line + "\n"
+	}
+	want += "\n"
+	whole, err := PatchElements(gomponents.Raw(html))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(whole) != want {
+		t.Fatalf("frame:\n%q\nwant:\n%q", whole, want)
+	}
+	// however it's cut into writes, a "\r\n" across two of them included
+	pieces := make(gomponents.Group, len(html))
+	for i := range html {
+		pieces[i] = gomponents.Raw(html[i : i+1])
+	}
+	cut, err := PatchElements(pieces)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(cut) != want {
+		t.Fatalf("frame written in pieces:\n%q\nwant:\n%q", cut, want)
+	}
+	if frame := string(PatchElementsHTML("#a", "inner", html)); strings.Contains(frame, "\r") || strings.Count(frame, "\n\n") != 1 {
+		t.Fatalf("want one event, got %q", frame)
+	}
+	if got := LineBreaks("a\rb\r\nc\nd"); got != "a\nb\nc\nd" {
+		t.Fatalf("LineBreaks: %q", got)
 	}
 }

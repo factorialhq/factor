@@ -14,7 +14,9 @@ nothing about this app's sessions, permissions, pages or routes; those come in a
   a JSON error), `JSONWrite` (API, honors the dry run header).
 - `refresh.go`: `Refresher`, which answers a browser write with SSE: re-renders the page it came from (its referer), or
   only the element its refresh scope names, through the app's router in-process; then the handler's patches and the nav
-  counts. Also `LocalPath` / `LocalRedirect` (safe same-origin targets) and `SkipRefreshHeader`.
+  counts. Also `SendElements`, which every HTML patch through Datastar's SDK goes through (user text
+  holding a `\r` could otherwise start events of its own; the SDK's scripts and signals don't go through it, so escape
+  values in them with `%q` or JSON), `LocalPath` / `LocalRedirect` (safe same-origin targets) and `SkipRefreshHeader`.
 - `headers.go`: `Headers`, the names of the request headers a write can carry, and `DefaultHeaderPrefix`.
 - `std.go`: the standard handlers over a data function. Pages: `StdAll`, `StdGetStatic`, `StdGetStaticData`, `StdGet`
   (the record the route's `{id}` names), each taking `Std[S]` and wrapped in its `Shell`. Browser writes: `StdCreate`,

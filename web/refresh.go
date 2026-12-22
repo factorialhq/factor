@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/factorialhq/factor/perf"
+	"github.com/factorialhq/factor/sse"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -100,19 +101,27 @@ func (f Refresher) RefreshPage(w http.ResponseWriter, r *http.Request, doNotRefr
 	if hasScope {
 		if r.Header.Get(f.Headers.RefreshScopeOnly) != "true" && !f.neverRefresh(r) {
 			refererHTML, _, _, _ := f.RenderReferer(r) // TODO: Probably validate the Referer against Cfg.BaseUrl before routing its path in-process.
-			sse.PatchElements(refererHTML)
+			SendElements(sse, refererHTML)
 		}
 		scopeHTML, status, _, err := f.RenderRefreshScope(r, scope.URL)
 		if err == nil && status >= http.StatusOK && status < http.StatusMultipleChoices {
-			sse.PatchElements(scopeHTML, datastar.WithSelector("#"+scope.ID), datastar.WithMode(datastar.ElementPatchModeOuter))
+			SendElements(sse, scopeHTML, datastar.WithSelector("#"+scope.ID), datastar.WithMode(datastar.ElementPatchModeOuter))
 		}
 		return sse
 	}
 	if !f.neverRefresh(r) {
 		refererHTML, _, _, _ := f.RenderReferer(r) // TODO: Probably validate the Referer against Cfg.BaseUrl before routing its path in-process.
-		sse.PatchElements(refererHTML)
+		SendElements(sse, refererHTML)
 	}
 	return sse
+}
+
+/*
+SendElements patches html in through Datastar's SDK. Use it rather than the SDK's own method, which splits html into lines at
+"\n" only: a "\r" in user text would start an event of its own in the reader's page (sse.LineBreaks).
+*/
+func SendElements(stream *datastar.ServerSentEventGenerator, html string, opts ...datastar.PatchElementOption) error {
+	return stream.PatchElements(sse.LineBreaks(html), opts...)
 }
 
 // RenderReferer serves the page r came from in-process, with r's headers
@@ -178,7 +187,7 @@ func (f Refresher) WriteSuccessResponse(w http.ResponseWriter, r *http.Request, 
 	}
 	sse := f.RefreshPage(w, r, result.DoNotRefresh || skipRefresh)
 	for _, r := range result.Elements {
-		sse.PatchElements(r.Html, r.Opts...)
+		SendElements(sse, r.Html, r.Opts...)
 	}
 	if form := r.Header.Get(f.Headers.NotifyForm); form != "" {
 		id, _ := json.Marshal(form)

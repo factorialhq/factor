@@ -136,3 +136,17 @@ func TestLocalRedirect(t *testing.T) {
 		}
 	}
 }
+
+// a "\r" in the page's text ends a line in an event stream, so it must not start an event of its own
+func TestRefreshPageKeepsCarriageReturnsInItsEvent(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /page", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<main id=\"page\">x\r\revent: datastar-patch-signals\rdata: signals alert(1)\r\ry</main>"))
+	})
+	w := httptest.NewRecorder()
+	Refresher{Headers: NewHeaders(DefaultHeaderPrefix), Router: mux}.RefreshPage(w, writeRequest(), false)
+	body := w.Body.String()
+	if strings.Contains(body, "\r") || strings.Count(body, "\n\n") != 1 || !strings.Contains(body, "data: elements event: datastar-patch-signals\n") {
+		t.Fatalf("want the page in one event, got %q", body)
+	}
+}
